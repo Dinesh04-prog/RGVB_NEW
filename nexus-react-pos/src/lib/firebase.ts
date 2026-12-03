@@ -5,7 +5,7 @@ import {
 } from 'firebase/auth';
 import {
   initializeFirestore, getFirestore, persistentLocalCache, persistentMultipleTabManager, connectFirestoreEmulator, CACHE_SIZE_UNLIMITED,
-  doc, getDoc, getDocs, getDocsFromCache, setDoc, updateDoc, deleteDoc, writeBatch, runTransaction,
+  doc, getDoc, getDocs, getDocsFromCache, getDocsFromServer, setDoc, updateDoc, deleteDoc, writeBatch, runTransaction,
   onSnapshot, collection, query, where, orderBy, limit, getCountFromServer, serverTimestamp, Timestamp, increment,
   type QueryDocumentSnapshot, type WriteBatch,
 } from 'firebase/firestore';
@@ -493,6 +493,35 @@ export const bulkSaveInventoryToFirestore = async (
     });
     await batch.commit();
     onProgress?.(Math.min(i + CHUNK, items.length), items.length);
+  }
+};
+
+/** Replace the active shop's inventory from a full backup, marking removed items with sync tombstones. */
+export const restoreInventoryToCloud = async (items: InventoryItem[]) => {
+  if (!ready()) throw new Error('Sign in to a shop before restoring inventory.');
+
+  // A complete server read is required so items absent from the backup can be removed from every device.
+  const current = await getDocsFromServer(shopCol('inventory'));
+  const restored = new Map<string, InventoryItem>();
+  for (const item of items) {
+    if (!item.id?.trim()) throw new Error('The backup contains an inventory item without an ID.');
+    restored.set(item.id, JSON.parse(JSON.stringify(item)) as InventoryItem);
+  }
+
+  const writes: { id: string; item: InventoryItem | { id: string; deleted: true } }[] =
+    [...restored.values()].map(item => ({ id: item.id, item }));
+  current.docs.forEach(d => {
+    if (!restored.has(d.id) && !d.get('deleted')) {
+      writes.push({ id: d.id, item: { id: d.id, deleted: true } });
+    }
+  });
+
+  for (let i = 0; i < writes.length; i += 450) {
+    const batch = writeBatch(db!);
+    writes.slice(i, i + 450).forEach(({ id, item }) => {
+      batch.set(shopDoc('inventory', id), { ...item, _updatedAt: serverTimestamp() });
+    });
+    await batch.commit();
   }
 };
 

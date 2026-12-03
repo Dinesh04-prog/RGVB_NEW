@@ -4,7 +4,7 @@ import {
   createReview, subscribeToReview, isFirebaseReady, addKhataEntry, writeOrQueue, reduceStockInCloud,
   leaveShopAndDeleteAccount, signedInRecently,
   saveInventoryItemToCloud, removeInventoryItemFromCloud,
-  subscribeToInventory, bulkSaveInventoryToFirestore,
+  subscribeToInventory, bulkSaveInventoryToFirestore, restoreInventoryToCloud,
 } from "./lib/firebase";
 import type { ReviewSession, InventoryItem as InventoryItemCloud } from "./lib/firebase";
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from "html5-qrcode";
@@ -446,12 +446,11 @@ export default function App() {
   const [torchSupported, setTorchSupported] = useState(false);
   const [scanFeedback, setScanFeedback] = useState("");
   const [scannedBarcode, setScannedBarcode] = useState<string | null>(null);
+  const [scanContext, setScanContext] = useState<'billing' | 'inventory'>('billing');
   const scannerRef = useRef<any>(null);
-  // Stable refs so the scanner success callback always sees latest inventory/fuse
+  // Stable ref so the scanner callback always checks the latest inventory
   const inventoryRef = useRef<InventoryItem[]>([]);
-  const fuseRef = useRef<Fuse<InventoryItem> | null>(null);
   useEffect(() => { inventoryRef.current = inventory; }, [inventory]);
-  useEffect(() => { fuseRef.current = fuse; }, [fuse]);
 
   const stopScanner = () => {
     if (scannerRef.current) {
@@ -460,30 +459,45 @@ export default function App() {
     }
   };
 
+  const startBarcodeScan = (context: 'billing' | 'inventory') => {
+    setScanContext(context);
+    setIsScanning(true);
+  };
+
   // Process barcode after scanner has fully stopped
   useEffect(() => {
     if (!scannedBarcode || isScanning) return;
     const clean = scannedBarcode;
     setScannedBarcode(null);
     const inv = inventoryRef.current;
-    const f   = fuseRef.current;
+    // Barcodes are identifiers, so only an exact match may select an item.
+    // Keep fuzzy name search out of this path to avoid billing a similar product.
+    const scanned = clean.trim().toLowerCase();
     const match = inv.find(i =>
-      i.id.toLowerCase() === clean.toLowerCase() ||
-      (i.barcode && i.barcode.toLowerCase() === clean.toLowerCase())
+      i.id.trim().toLowerCase() === scanned ||
+      (i.barcode && i.barcode.trim().toLowerCase() === scanned)
     );
+    if (scanContext === 'inventory') {
+      setInventoryEditItem(match ?? {
+        id: `INV-${Date.now()}`,
+        name: '',
+        unit: 'kg',
+        price: 0,
+        purchase_price: 0,
+        stock_quantity: 0,
+        barcode: clean.trim(),
+      });
+      return;
+    }
+
     if (match) {
       selectItemForModal(match);
     } else {
-      const results = f?.search(clean);
-      if (results && results.length > 0) {
-        selectItemForModal(results[0].item);
-      } else {
-        // Barcode not in inventory — open quick-add with barcode pre-attached
-        setQuickAddItem({ name: '', price: '', unit: 'pcs', barcode: clean });
-      }
+      // Barcode not in inventory — open quick-add with barcode pre-attached.
+      setQuickAddItem({ name: '', price: '', unit: 'pcs', barcode: clean.trim() });
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scannedBarcode, isScanning]);
+  }, [scannedBarcode, isScanning, scanContext]);
 
   useEffect(() => {
     if (!isScanning) {
@@ -1180,8 +1194,12 @@ export default function App() {
 
   const handleBackup = async () => {
     try {
+      const cachedInventory = await localforage.getItem('custom_inventory') as InventoryItem[] | null;
+      const backupInventory = inventory.length > 0 ? inventory : (cachedInventory || []);
       const backupData = {
-        inventory: await localforage.getItem('custom_inventory'),
+        format: 'nexus-pos-backup',
+        version: 2,
+        inventory: backupInventory,
         sales: await localforage.getItem('sales'),
         bill_counter: await localforage.getItem('bill_counter'),
         timestamp: new Date().toISOString()
@@ -1198,19 +1216,33 @@ export default function App() {
   const handleRestore = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (!confirm("RESTORE DATA? This will overwrite your current inventory and sales history. Continue?")) return;
+    if (!confirm("RESTORE DATA? This replaces this phone's inventory and sales. If cloud sync is enabled, the restored inventory will replace the shop inventory on all devices. Continue?")) return;
     const reader = new FileReader();
     reader.onload = async (evt) => {
       try {
-        const data = JSON.parse(evt.target?.result as string);
-        if (data.inventory) await localforage.setItem('custom_inventory', data.inventory);
-        if (data.sales) await localforage.setItem('sales', data.sales);
-        if (data.bill_counter) await localforage.setItem('bill_counter', data.bill_counter);
-        alert("System restored successfully! Reloading...");
+        const data = JSON.parse(evt.target?.result as string) as {
+          inventory?: unknown;
+          sales?: unknown;
+          bill_counter?: unknown;
+        };
+        if (!Array.isArray(data.inventory) || !data.inventory.every(item =>
+          item && typeof item === 'object' && typeof (item as InventoryItem).id === 'string' && typeof (item as InventoryItem).name === 'string'
+        )) {
+          throw new Error('This file does not contain a valid Nexus POS inventory backup.');
+        }
+        const restoredInventory = data.inventory as InventoryItem[];
+        await fixImportedImages(restoredInventory);
+
+        // Update the cloud first so its live listener cannot replace the restored local copy on reload.
+        if (isFirebaseReady) await restoreInventoryToCloud(restoredInventory as InventoryItemCloud[]);
+        await localforage.setItem('custom_inventory', restoredInventory);
+        if (Array.isArray(data.sales)) await localforage.setItem('sales', data.sales);
+        if (data.bill_counter && typeof data.bill_counter === 'object') await localforage.setItem('bill_counter', data.bill_counter);
+        alert("Backup restored successfully, including product photos. Reloading...");
         window.location.reload();
       } catch (err) {
         console.error(err);
-        alert("Restore failed. Invalid file.");
+        alert(err instanceof Error ? `Restore failed: ${err.message}` : "Restore failed. Check the backup file and your internet connection, then try again.");
       }
     };
     reader.readAsText(file);
@@ -2307,7 +2339,7 @@ export default function App() {
               <div className="search-container">
                 <div className="search-inner-row">
                   <div
-                    onClick={() => setIsScanning(true)}
+                    onClick={() => startBarcodeScan('billing')}
                     title="Open Camera Scanner"
                     className="scan-btn"
                   >
@@ -2625,10 +2657,10 @@ export default function App() {
                   {uploadStatus}
                 </div>
               )}
-              <div style={{ display: 'flex', gap: '10px' }}>
+              <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
                 <input
                   type="text"
-                  style={{ flexGrow: 1, padding: '10px', borderRadius: '5px', border: '1px solid #ccc' }}
+                  style={{ flexGrow: 1, minWidth: 0, height: 48, padding: '10px', borderRadius: '5px', border: '1px solid #ccc' }}
                   placeholder="Eng -> मराठी Stock Search..."
                   value={stockQuery}
                   onChange={(e) => {
@@ -2642,6 +2674,15 @@ export default function App() {
                     }
                   }}
                 />
+                <button
+                  type="button"
+                  onClick={() => startBarcodeScan('inventory')}
+                  title="Scan barcode to find or add an inventory item"
+                  aria-label="Scan barcode to find or add an inventory item"
+                  style={{ height: 48, minWidth: 48, padding: '0 12px', borderRadius: '8px', border: 'none', background: '#e7f1ff', color: '#0d6efd', fontSize: '1.25rem', cursor: 'pointer', flexShrink: 0 }}
+                >
+                  📷
+                </button>
                 <button
                   onClick={() => setImeEnabled(!imeEnabled)}
                   style={{ background: imeEnabled ? '#28a745' : '#ccc', color: 'white', padding: '0 15px', borderRadius: '5px', border: 'none', fontWeight: 'bold', cursor: 'pointer', minWidth: '50px' }}>
@@ -2963,7 +3004,7 @@ export default function App() {
 
             <div className="card" style={{ marginTop: '20px', padding: '20px', background: '#f8f9fa', border: '1px dashed #6c757d' }}>
               <h4 style={{ margin: 0, color: '#333', fontWeight: 'bold' }}>💾 SYSTEM BACKUP & RESTORE</h4>
-              <p style={{ fontSize: '0.85rem', color: '#6c757d', marginBottom: '15px' }}>Backup all inventory, sales, and customer data to a JSON file.</p>
+              <p style={{ fontSize: '0.85rem', color: '#6c757d', marginBottom: '15px' }}>Save a restorable JSON copy of your inventory, product photos, sales, and bill counter. Restore also syncs inventory to your shop when online.</p>
               
               <div style={{ display: 'flex', gap: '10px', justifyContent: 'center', flexWrap: 'wrap' }}>
                 <button 
