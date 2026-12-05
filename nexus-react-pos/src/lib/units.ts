@@ -23,5 +23,12 @@ export const getUnitMultiplier = (targetUnit: string, baseUnit: string) => {
   return 1;
 };
 
+/** Unit labels differ only by capitalization are the same billing unit (for example PCS and pcs). */
+export const sameUnit = (a: string | undefined, b: string | undefined) =>
+  (a || '').trim().toLowerCase() === (b || '').trim().toLowerCase();
+
+export const isDozenUnit = (unit: string) => /^(dz|dozens?|dzn)$/i.test(unit.trim());
+export const isPieceUnit = (unit: string) => /^(pc|pcs|pieces?)$/i.test(unit.trim());
+
 /** Units offered in the bill popups after the item's own unit and its custom unit rates. */
 export const STANDARD_UNITS = ['g', 'kg', 'l', 'box', 'mal', 'ml', 'dozen', 'pcs', 'bag', 'packet'];

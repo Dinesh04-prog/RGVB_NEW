@@ -15,7 +15,7 @@ import { saveSale, getSalesHistory, backupSalesToCloud, salesBackupStatus, resto
 import type { CartItem, Receipt } from "./lib/db";
 import { translateHinglishToMarathi, transliterateDevanagariToLatin, normalizeForSearch, HINGLISH_TO_MARATHI, parseUserQuery, scoreCandidate } from "./lib/phonetic";
 import { itemNameFields, makeSearchKey, withItemNames } from "./lib/itemNames";
-import { getUnitMultiplier, STANDARD_UNITS } from "./lib/units";
+import { getUnitMultiplier, isDozenUnit, isPieceUnit, sameUnit, STANDARD_UNITS } from "./lib/units";
 import { brandOf, isPrinterText } from "./lib/shopBrand";
 import { upiPayLink, qrCanvas, qrDataUrl } from "./lib/upiQr";
 import KhataPanel from "./components/KhataPanel";
@@ -81,7 +81,7 @@ export default function App() {
 
   // Inventory state
   const [stockQuery, setStockQuery] = useState("");
-  const [imeEnabled, setImeEnabled] = useState(true);
+  const imeEnabled = true;
   const [stockPage, setStockPage] = useState(1);
   const ITEMS_PER_PAGE = 10;
   const [favoriteIds, setFavoriteIds] = useState<Set<string>>(new Set());
@@ -436,6 +436,7 @@ export default function App() {
   const reviewUnsubRef = useRef<(() => void) | null>(null);
   const invOverridesUnsubRef = useRef<(() => void) | null>(null);
   const [inventoryEditItem, setInventoryEditItem] = useState<InventoryItem | null>(null);
+  const [billAfterInventorySave, setBillAfterInventorySave] = useState(false);
   // Camera fill inside the Add / Edit popup (Android app only): fills empty fields, same save path
   const photoScan = usePhotoScanFill({
     item: inventoryEditItem, setItem: setInventoryEditItem, inventory,
@@ -478,6 +479,7 @@ export default function App() {
       (i.barcode && i.barcode.trim().toLowerCase() === scanned)
     );
     if (scanContext === 'inventory') {
+      setBillAfterInventorySave(false);
       setInventoryEditItem(match ?? {
         id: `INV-${Date.now()}`,
         name: '',
@@ -493,8 +495,17 @@ export default function App() {
     if (match) {
       selectItemForModal(match);
     } else {
-      // Barcode not in inventory — open quick-add with barcode pre-attached.
-      setQuickAddItem({ name: '', price: '', unit: 'pcs', barcode: clean.trim() });
+      // Use the full inventory form so the scanned item can be completely set up.
+      setBillAfterInventorySave(true);
+      setInventoryEditItem({
+        id: `INV-${Date.now()}`,
+        name: '',
+        unit: 'pcs',
+        price: 0,
+        purchase_price: 0,
+        stock_quantity: 0,
+        barcode: clean.trim(),
+      });
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scannedBarcode, isScanning, scanContext]);
@@ -600,6 +611,10 @@ export default function App() {
     await upsertInventoryItem(item);
     photoScan.onSaved(item);
     setInventoryEditItem(null);
+    if (billAfterInventorySave) {
+      setBillAfterInventorySave(false);
+      selectItemForModal(item);
+    }
   };
 
   const toggleFavorite = (id: string) => {
@@ -864,7 +879,8 @@ export default function App() {
     }
 
     // Use per-unit custom rate if defined, otherwise fall back to base price + multiplier
-    const customRate = item.unit_rates?.[finalCartUnit];
+    const dozenOfPieces = isDozenUnit(finalCartUnit) && isPieceUnit(item.unit || '');
+    const customRate = dozenOfPieces ? undefined : Object.entries(item.unit_rates || {}).find(([unit]) => sameUnit(unit, finalCartUnit))?.[1];
     const finalRate = customRate !== undefined ? customRate : (item.price || 0);
     const finalMultiplier = customRate !== undefined ? 1 : finalMult;
 
@@ -1142,7 +1158,7 @@ export default function App() {
     if (r.customerPhone) text += `Ph: ${r.customerPhone}\n`;
     text += `─────────────────\n`;
     r.items.forEach(item => {
-      const unitInfo = item.cartUnit && item.cartUnit !== item.unit ? item.cartUnit : '';
+      const unitInfo = item.cartUnit && !sameUnit(item.cartUnit, item.unit) ? item.cartUnit : '';
       text += `${item.name} x${item.qty}${unitInfo} = ₹${item.total.toFixed(2)}\n`;
     });
     text += `─────────────────\n`;
@@ -1570,7 +1586,7 @@ export default function App() {
     // so it fills exactly 4 cells on a UTF-8-aware printer — not 12 bytes.
     for (let i = 0; i < r.items.length; i++) {
       const item     = r.items[i];
-      const unit     = item.cartUnit && item.cartUnit !== item.unit ? item.cartUnit : item.unit;
+      const unit     = item.cartUnit && !sameUnit(item.cartUnit, item.unit) ? item.cartUnit : item.unit;
       const qtyStr   = `${item.qty}${unit}`;
       const rateStr  = (item.rate * (item.multiplier || 1)).toFixed(2);
       const amtStr   = item.total.toFixed(2);
@@ -1823,7 +1839,7 @@ export default function App() {
       ctx.font = fontNum; ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'right';
       // strengthen stroke for bold appearance on thermal printers
       ctx.lineWidth = 1.8; ctx.strokeStyle = '#000';
-      const unit = item.cartUnit && item.cartUnit !== item.unit ? item.cartUnit : item.unit;
+      const unit = item.cartUnit && !sameUnit(item.cartUnit, item.unit) ? item.cartUnit : item.unit;
       const qtyStr = `${item.qty}${unit}`;
       const rateStr = (item.rate * (item.multiplier || 1)).toFixed(2);
       const amtStr = item.total.toFixed(2);
@@ -2395,12 +2411,6 @@ export default function App() {
                     }}
                     autoComplete="off"
                   />
-                  <button
-                    onClick={() => setImeEnabled(!imeEnabled)}
-                    className="ime-btn"
-                    style={{ background: imeEnabled ? '#28a745' : '#ccc' }}>
-                    {imeEnabled ? "अ" : "A"}
-                  </button>
                   <button className={`mic-btn ${isDictating ? 'mic-active' : ''}`} onClick={handleVoiceSearch}>🎙️</button>
                 </div>
                 {suggestions.length > 0 && (
@@ -2466,7 +2476,7 @@ export default function App() {
                     {cart.map((c, i) => (
                       <tr key={i}>
                         <td style={{ fontWeight: 'bold', cursor: 'pointer', color: '#0a3d62' }} onClick={() => editCartItem(i)}>{c.name.toUpperCase()} <small style={{ color: '#6c757d' }}>({c.unit})</small></td>
-                        <td style={{ textAlign: 'center' }}>{c.qty} {c.cartUnit && c.cartUnit !== c.unit ? c.cartUnit : ""}</td>
+                        <td style={{ textAlign: 'center' }}>{c.qty} {c.cartUnit && !sameUnit(c.cartUnit, c.unit) ? c.cartUnit : ""}</td>
                         <td style={{ textAlign: 'center' }}>₹{(c.rate * (c.multiplier || 1)).toFixed(3)}</td>
                         <td style={{ textAlign: 'center', fontWeight: 'bold', color: '#0d6efd' }}>₹{c.total.toFixed(3)}</td>
                         <td style={{ textAlign: 'center' }}>
@@ -2489,7 +2499,7 @@ export default function App() {
                         {c.name.toUpperCase()} <small style={{ color: '#6c757d', fontWeight: 'normal' }}>({c.unit})</small>
                       </div>
                       <div style={{ display: 'flex', gap: '12px', marginTop: '5px', fontSize: '0.88rem', color: '#555', flexWrap: 'wrap' }}>
-                        <span>Qty: <b>{c.qty}{c.cartUnit && c.cartUnit !== c.unit ? ` ${c.cartUnit}` : ""}</b></span>
+                        <span>Qty: <b>{c.qty}{c.cartUnit && !sameUnit(c.cartUnit, c.unit) ? ` ${c.cartUnit}` : ""}</b></span>
                         <span>Rate: <b>₹{(c.rate * (c.multiplier || 1)).toFixed(2)}</b></span>
                       </div>
                       <div style={{ fontSize: '0.7rem', color: '#9ca3af', marginTop: 3 }}>✏ tap to edit</div>
@@ -2658,6 +2668,15 @@ export default function App() {
                 </div>
               )}
               <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+                <button
+                  type="button"
+                  onClick={() => startBarcodeScan('inventory')}
+                  title="Scan barcode to find or add an inventory item"
+                  aria-label="Scan barcode to find or add an inventory item"
+                  style={{ height: 48, minWidth: 48, padding: '0 12px', borderRadius: '8px', border: 'none', background: '#e7f1ff', color: '#0d6efd', fontSize: '1.25rem', cursor: 'pointer', flexShrink: 0 }}
+                >
+                  📷
+                </button>
                 <input
                   type="text"
                   style={{ flexGrow: 1, minWidth: 0, height: 48, padding: '10px', borderRadius: '5px', border: '1px solid #ccc' }}
@@ -2674,20 +2693,6 @@ export default function App() {
                     }
                   }}
                 />
-                <button
-                  type="button"
-                  onClick={() => startBarcodeScan('inventory')}
-                  title="Scan barcode to find or add an inventory item"
-                  aria-label="Scan barcode to find or add an inventory item"
-                  style={{ height: 48, minWidth: 48, padding: '0 12px', borderRadius: '8px', border: 'none', background: '#e7f1ff', color: '#0d6efd', fontSize: '1.25rem', cursor: 'pointer', flexShrink: 0 }}
-                >
-                  📷
-                </button>
-                <button
-                  onClick={() => setImeEnabled(!imeEnabled)}
-                  style={{ background: imeEnabled ? '#28a745' : '#ccc', color: 'white', padding: '0 15px', borderRadius: '5px', border: 'none', fontWeight: 'bold', cursor: 'pointer', minWidth: '50px' }}>
-                  {imeEnabled ? "अ" : "A"}
-                </button>
               </div>
             </div>
             <div>
@@ -2830,7 +2835,7 @@ export default function App() {
                     {viewingReceipt.items.map((item, idx) => (
                       <tr key={idx} style={{ borderBottom: '1px solid #f0f0f0' }}>
                         <td style={{ padding: '6px 4px', fontWeight: '500' }}>{item.name}</td>
-                        <td style={{ textAlign: 'center', padding: '6px 4px' }}>{item.qty}{item.cartUnit && item.cartUnit !== item.unit ? item.cartUnit : ''}</td>
+                        <td style={{ textAlign: 'center', padding: '6px 4px' }}>{item.qty}{item.cartUnit && !sameUnit(item.cartUnit, item.unit) ? item.cartUnit : ''}</td>
                         {!viewingReceipt.isShortBill && <td style={{ textAlign: 'right', padding: '6px 4px', color: '#555' }}>₹{(item.rate * (item.multiplier || 1)).toFixed(2)}</td>}
                         <td style={{ textAlign: 'right', padding: '6px 4px', fontWeight: 'bold', color: '#0d6efd' }}>₹{item.total.toFixed(2)}</td>
                       </tr>
@@ -3143,13 +3148,15 @@ export default function App() {
                 value={modalItem.cartUnit}
                 onChange={(e) => {
                   const u = e.target.value;
-                  const customRate = (modalItem.item as InventoryItem).unit_rates?.[u];
-                  if (customRate !== undefined) {
+                  const inventoryItem = modalItem.item as InventoryItem;
+                  const baseUnit = (inventoryItem.unit || 'unit').trim();
+                  const customRate = Object.entries(inventoryItem.unit_rates || {}).find(([unit]) => sameUnit(unit, u))?.[1];
+                  const dozenOfPieces = isDozenUnit(u) && isPieceUnit(baseUnit);
+                  if (customRate !== undefined && !dozenOfPieces) {
                     setModalItem({ ...modalItem, cartUnit: u, rate: customRate, multiplier: 1 });
                   } else {
-                    const bu = (modalItem.item.unit || "unit").toLowerCase();
-                    const m = getUnitMultiplier(u, bu);
-                    setModalItem({ ...modalItem, cartUnit: u, rate: (modalItem.item as InventoryItem).price || 0, multiplier: m });
+                    const m = getUnitMultiplier(u, baseUnit);
+                    setModalItem({ ...modalItem, cartUnit: u, rate: inventoryItem.price || 0, multiplier: m });
                   }
                 }}
                 style={{ padding: '10px', borderRadius: '8px', border: '1px solid #ccc', fontWeight: 'bold' }}
@@ -3158,24 +3165,28 @@ export default function App() {
                   const baseUnit = modalItem.item.unit || "unit";
                   const customUnits = Object.keys((modalItem.item as InventoryItem).unit_rates || {});
                   const standardUnits = STANDARD_UNITS;
-                  const allUnits = [baseUnit, ...new Set([...customUnits, ...standardUnits].filter(u => u !== baseUnit))];
-                  return allUnits.map(opt => (
-                    <option key={opt} value={opt}>
-                      {opt}{(modalItem.item as InventoryItem).unit_rates?.[opt] !== undefined ? ` ₹${(modalItem.item as InventoryItem).unit_rates![opt]}` : ''}
-                    </option>
-                  ));
+                  const allUnits = [baseUnit, ...new Set([...customUnits, ...standardUnits].filter(u => !sameUnit(u, baseUnit)))];
+                  return allUnits.map(opt => {
+                    const customRate = Object.entries((modalItem.item as InventoryItem).unit_rates || {}).find(([unit]) => sameUnit(unit, opt))?.[1];
+                    const dozenOfPieces = isDozenUnit(opt) && isPieceUnit(baseUnit);
+                    return (
+                      <option key={opt.toLowerCase()} value={opt}>
+                        {opt}{customRate !== undefined && !dozenOfPieces ? ` ₹${customRate}` : ''}
+                      </option>
+                    );
+                  });
                 })()}
               </select>
             </div>
             <div style={{ textAlign: 'center', marginBottom: '10px', fontSize: '0.875rem', color: '#6c757d', fontWeight: 'bold', marginTop: '15px' }}>
-              RATE (per {modalItem.cartUnit})
+              RATE (per {isDozenUnit(modalItem.cartUnit) && isPieceUnit(modalItem.item.unit || '') ? modalItem.item.unit : modalItem.cartUnit})
             </div>
             <input
               type="number"
               inputMode="decimal"
               className="modal-input"
               ref={rateInputRef}
-              value={isNaN(modalItem.rate * modalItem.multiplier) ? "" : Number((modalItem.rate * modalItem.multiplier).toFixed(3))}
+              value={isNaN(modalItem.rate * (isDozenUnit(modalItem.cartUnit) && isPieceUnit(modalItem.item.unit || '') ? 1 : modalItem.multiplier)) ? "" : Number((modalItem.rate * (isDozenUnit(modalItem.cartUnit) && isPieceUnit(modalItem.item.unit || '') ? 1 : modalItem.multiplier)).toFixed(3))}
               step="0.01"
               onFocus={(e) => e.target.select()}
               onKeyDown={(e) => {
@@ -3186,9 +3197,8 @@ export default function App() {
                 }
               }}
               onChange={(e) => {
-                const newScaledRate = Number(e.target.value);
-                const baseRate = newScaledRate / modalItem.multiplier;
-                setModalItem({ ...modalItem, rate: baseRate });
+                const rateMultiplier = isDozenUnit(modalItem.cartUnit) && isPieceUnit(modalItem.item.unit || '') ? 1 : modalItem.multiplier;
+                setModalItem({ ...modalItem, rate: Number(e.target.value) / rateMultiplier });
               }}
             />
             <div style={{ textAlign: 'center', marginBottom: '10px', fontSize: '0.875rem', color: '#6c757d', fontWeight: 'bold', marginTop: '15px' }}>
@@ -3212,7 +3222,7 @@ export default function App() {
               }}
             />
             <div style={{ textAlign: 'center', fontSize: '0.78rem', color: '#16A34A', fontWeight: 'bold', marginBottom: '15px', marginTop: '-8px' }}>
-              Rate per {modalItem.cartUnit}: ₹{(modalItem.rate * modalItem.multiplier).toFixed(2)}
+              Rate per {isDozenUnit(modalItem.cartUnit) && isPieceUnit(modalItem.item.unit || '') ? modalItem.item.unit : modalItem.cartUnit}: ₹{(modalItem.rate * (isDozenUnit(modalItem.cartUnit) && isPieceUnit(modalItem.item.unit || '') ? 1 : modalItem.multiplier)).toFixed(2)}
             </div>
             <button className="modal-btn" onClick={handleModalSubmit}>
               {modalItem.isEdit ? "UPDATE ITEM" : "ADD TO BILL"}
@@ -3225,9 +3235,9 @@ export default function App() {
         <div className="modal-overlay">
           <div className="modal-content" style={{ padding: '15px' }}>
             <div className="modal-header" style={{ marginBottom: '10px', fontSize: '1.1rem' }}>
-              <span>EDIT INVENTORY ITEM</span>
+              <span>{inventory.some(i => i.id === inventoryEditItem.id) ? 'EDIT INVENTORY ITEM' : 'ADD NEW ITEM'}</span>
               <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '6px' }}>
-                <button style={{ border: 'none', background: 'transparent', cursor: 'pointer', fontSize: '1.2rem', lineHeight: 1 }} onClick={() => setInventoryEditItem(null)}>✕</button>
+                <button style={{ border: 'none', background: 'transparent', cursor: 'pointer', fontSize: '1.2rem', lineHeight: 1 }} onClick={() => { setInventoryEditItem(null); setBillAfterInventorySave(false); }}>✕</button>
                 {inventory.find(i => i.id === inventoryEditItem.id) && (
                   <button
                     onClick={() => deleteInventoryItem()}
@@ -3907,7 +3917,7 @@ export default function App() {
                   {lastReceipt.items.map((item, idx) => (
                     <tr key={idx} style={{ borderBottom: '1px dashed #ccc', fontSize: '10px' }}>
                       <td style={{ padding: '3px 1px', wordBreak: 'break-word' }}>{item.name}</td>
-                      <td style={{ textAlign: 'center', padding: '3px 1px' }}>{item.qty}{item.cartUnit && item.cartUnit !== item.unit ? item.cartUnit : ''}</td>
+                      <td style={{ textAlign: 'center', padding: '3px 1px' }}>{item.qty}{item.cartUnit && !sameUnit(item.cartUnit, item.unit) ? item.cartUnit : ''}</td>
                       {!isShortBillMode && <td style={{ textAlign: 'right', padding: '3px 1px' }}>{(item.rate * (item.multiplier || 1)).toFixed(2)}</td>}
                       <td style={{ textAlign: 'right', padding: '3px 1px' }}>{item.total.toFixed(2)}</td>
                     </tr>
@@ -4048,7 +4058,7 @@ export default function App() {
                 {lastReceipt.items.map((item, idx) => (
                   <tr key={idx}>
                     <td className="col-item">{item.name}</td>
-                    <td className="col-qty">{item.qty}{item.cartUnit && item.cartUnit !== item.unit ? item.cartUnit : ''}</td>
+                    <td className="col-qty">{item.qty}{item.cartUnit && !sameUnit(item.cartUnit, item.unit) ? item.cartUnit : ''}</td>
                     {!isShortBillMode && <td className="col-rate">{(item.rate * (item.multiplier || 1)).toFixed(2)}</td>}
                     <td className="col-amt">{item.total.toFixed(2)}</td>
                   </tr>
