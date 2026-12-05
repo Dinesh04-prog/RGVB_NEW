@@ -10,6 +10,8 @@ interface Props {
   highlight?: CSSProperties;
   /** Heading above the buttons (default "PICTURE (Optional)") */
   label?: string;
+  /** Compact product-photo layout: preview only on the left, upload on the right. */
+  minimal?: boolean;
 }
 
 const btn: CSSProperties = {
@@ -17,7 +19,7 @@ const btn: CSSProperties = {
   border: '1.5px solid #0d6efd', background: '#fff', color: '#0d6efd', display: 'inline-flex', alignItems: 'center', gap: 4,
 };
 
-export function ItemImageField({ image, onChange, highlight, label = 'PICTURE (Optional)' }: Props) {
+export function ItemImageField({ image, onChange, highlight, label = 'PICTURE (Optional)', minimal = false }: Props) {
   const cameraRef = useRef<HTMLInputElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const [picking, setPicking] = useState(false);
@@ -27,6 +29,8 @@ export function ItemImageField({ image, onChange, highlight, label = 'PICTURE (O
   const [crop, setCrop] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const cropImageRef = useRef<HTMLImageElement>(null);
   const cropGesture = useRef<{ mode: 'draw' | 'move'; startX: number; startY: number; original: { x: number; y: number; w: number; h: number } | null } | null>(null);
+  const photoPressAt = useRef(0);
+  const photoLongPressed = useRef(false);
 
   // A picture over the cap (older data, another device) is recompressed as soon as the popup shows it
   const latest = useRef(onChange);
@@ -59,7 +63,7 @@ export function ItemImageField({ image, onChange, highlight, label = 'PICTURE (O
     finally { setPicking(false); }
   };
 
-  const pasteImage = (e: React.ClipboardEvent<HTMLDivElement>) => {
+  const pasteImage = (e: React.ClipboardEvent<HTMLElement>) => {
     const file = Array.from(e.clipboardData.items)
       .find(item => item.type.startsWith('image/'))
       ?.getAsFile();
@@ -155,37 +159,58 @@ export function ItemImageField({ image, onChange, highlight, label = 'PICTURE (O
       onPaste={pasteImage}
       onDragOver={e => e.preventDefault()}
       onDrop={dropImage}
-      style={{ display: 'flex', gap: 10, alignItems: 'center', border: '1px solid #E5E7EB', borderRadius: 10, padding: 8, marginBottom: 10, background: '#F8FAFC', ...highlight }}
+      onClick={e => e.currentTarget.focus()}
+      style={{ display: 'flex', gap: minimal ? 14 : 10, alignItems: 'center', border: minimal ? 'none' : '1px solid #E5E7EB', borderRadius: 10, padding: minimal ? 0 : 8, marginBottom: 10, background: minimal ? 'transparent' : '#F8FAFC', ...highlight }}
     >
       <div
-        onClick={() => { if (image) { setCrop(null); setCropOpen(true); } }}
+        onClick={() => {
+          if (photoLongPressed.current) { photoLongPressed.current = false; return; }
+          if (image) { setCrop(null); setError(''); setCropOpen(true); }
+        }}
         title={image ? 'Click to crop image' : undefined}
-        style={{ width: 64, height: 64, flexShrink: 0, borderRadius: 8, overflow: 'hidden', background: '#E0EDFF', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#0a3d62', fontSize: '1.4rem', cursor: image ? 'pointer' : 'default' }}
+        style={{ position: 'relative', width: minimal ? 96 : 64, height: minimal ? 96 : 64, flexShrink: 0, borderRadius: 8, overflow: 'hidden', background: '#E0EDFF', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#0a3d62', fontSize: '1.7rem', cursor: image ? 'pointer' : 'default' }}
       >
         {image ? <img src={image} alt="Click to crop" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : '🖼'}
+        <textarea
+          aria-label="Paste product image"
+          onPointerDown={() => { photoPressAt.current = Date.now(); photoLongPressed.current = false; }}
+          onPointerUp={() => { photoLongPressed.current = Date.now() - photoPressAt.current > 450; }}
+          onPointerCancel={() => { photoLongPressed.current = false; }}
+          onPaste={pasteImage}
+          onChange={e => { e.currentTarget.value = ''; }}
+          style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', padding: 0, resize: 'none', border: 0, outline: 0, background: 'transparent', color: 'transparent', caretColor: 'transparent', opacity: 0.01, overflow: 'hidden' }}
+        />
       </div>
       <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ fontSize: '0.75rem', fontWeight: 'bold', color: '#6c757d', marginBottom: 4 }}>
-          {label}{image ? ` · ${formatKb(size)}` : ''}
-        </div>
-        <div style={{ fontSize: '0.68rem', color: '#64748b', marginBottom: 5 }}>Paste (Ctrl+V) or drop an image here</div>
-        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-          <button type="button" style={btn} disabled={busy} onClick={() => cameraRef.current?.click()}>📷 Take photo</button>
-          <button type="button" style={btn} disabled={busy} onClick={() => fileRef.current?.click()}>🖼 Choose image</button>
-          {image && (
-            <button type="button" style={{ ...btn, borderColor: '#DC2626', color: '#DC2626' }} disabled={busy}
-              onClick={() => { setError(''); setShrunkFrom(0); onChange(null); }}>Remove</button>
-          )}
-        </div>
-        {busy && <div style={{ fontSize: '0.72rem', color: '#0d6efd', marginTop: 4 }}>Making the picture small…</div>}
-        {shrunkFrom > 0 && !busy && (
-          <div style={{ fontSize: '0.72rem', color: '#15803D', marginTop: 4 }}>
-            Was {formatKb(shrunkFrom)} (over the {formatKb(IMAGE_MAX_CHARS)} limit), now {formatKb(size)}.
-          </div>
+        {minimal ? (
+          <button type="button" style={{ ...btn, minHeight: 42, fontSize: '0.85rem' }} disabled={busy} onClick={() => fileRef.current?.click()}>
+            Upload image
+          </button>
+        ) : (
+          <>
+            <div style={{ fontSize: '0.75rem', fontWeight: 'bold', color: '#6c757d', marginBottom: 4 }}>
+              {label}{image ? ` · ${formatKb(size)}` : ''}
+            </div>
+            <div style={{ fontSize: '0.68rem', color: '#64748b', marginBottom: 5 }}>Paste (Ctrl+V) or drop an image here</div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <button type="button" style={btn} disabled={busy} onClick={() => cameraRef.current?.click()}>📷 Take photo</button>
+              <button type="button" style={btn} disabled={busy} onClick={() => fileRef.current?.click()}>🖼 Choose image</button>
+              {image && (
+                <button type="button" style={{ ...btn, borderColor: '#DC2626', color: '#DC2626' }} disabled={busy}
+                  onClick={() => { setError(''); setShrunkFrom(0); onChange(null); }}>Remove</button>
+              )}
+            </div>
+            {shrunkFrom > 0 && !busy && (
+              <div style={{ fontSize: '0.72rem', color: '#15803D', marginTop: 4 }}>
+                Was {formatKb(shrunkFrom)} (over the {formatKb(IMAGE_MAX_CHARS)} limit), now {formatKb(size)}.
+              </div>
+            )}
+          </>
         )}
+        {busy && <div style={{ fontSize: '0.72rem', color: '#0d6efd', marginTop: 4 }}>Making the picture small…</div>}
         {error && <div style={{ fontSize: '0.72rem', color: '#DC2626', marginTop: 4 }}>{error}</div>}
       </div>
-      <input ref={cameraRef} type="file" accept="image/*" capture="environment" style={{ display: 'none' }} onChange={pick} />
+      {!minimal && <input ref={cameraRef} type="file" accept="image/*" capture="environment" style={{ display: 'none' }} onChange={pick} />}
       <input ref={fileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={pick} />
       {cropOpen && image && (
         <div onClick={e => { if (e.target === e.currentTarget) setCropOpen(false); }} style={{ position: 'fixed', inset: 0, zIndex: 7000, background: 'rgba(15,23,42,0.82)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
@@ -196,7 +221,7 @@ export function ItemImageField({ image, onChange, highlight, label = 'PICTURE (O
               onPointerMove={moveCropGesture}
               onPointerUp={finishCropGesture}
               onPointerCancel={finishCropGesture}
-        style={{ position: 'relative', alignSelf: 'center', maxWidth: '100%', maxHeight: '70vh', touchAction: 'none', cursor: 'crosshair' }}
+              style={{ position: 'relative', alignSelf: 'center', maxWidth: '100%', maxHeight: '70vh', touchAction: 'none', cursor: 'crosshair' }}
             >
               <img ref={cropImageRef} src={image} alt="Image to crop" draggable={false} style={{ display: 'block', maxWidth: 'min(100%, 520px)', maxHeight: '70vh', objectFit: 'contain', userSelect: 'none' }} />
               {crop && crop.w > 0 && crop.h > 0 && (

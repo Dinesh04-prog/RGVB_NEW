@@ -742,6 +742,7 @@ export default function OwnerApp({ initialReviewId, reviewOnly = false }: { init
             </div>
 
             <ItemImageField
+              minimal
               image={editItem.image}
               onChange={img => setInventoryEditItem(prev => prev && withImage(prev, img))}
             />

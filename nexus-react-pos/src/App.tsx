@@ -3252,6 +3252,7 @@ export default function App() {
             <PhotoScanButton scan={photoScan} />
             <PhotoScanNotices scan={photoScan} onOpenExisting={setInventoryEditItem} />
             <ItemImageField
+              minimal
               image={inventoryEditItem.image}
               highlight={photoScan.hl('image')}
               onChange={(img) => { photoScan.edited('image'); setInventoryEditItem(prev => prev && withImage(prev, img)); }}
