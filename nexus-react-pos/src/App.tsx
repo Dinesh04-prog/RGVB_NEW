@@ -1590,7 +1590,8 @@ export default function App() {
       const qtyStr   = `${item.qty}${unit}`;
       const rateStr  = (item.rate * (item.multiplier || 1)).toFixed(2);
       const amtStr   = item.total.toFixed(2);
-      const nameCell = pL(`${i + 1}.${item.name}`, C1);
+      const itemName = item.name_marathi || item.name;
+      const nameCell = pL(`${i + 1}.${itemName}`, C1);
       // If a rasterProvider is supplied and wants to render this item's name
       // as a bitmap (for example, Devanagari glyphs that should be rasterized),
       // ask it for raster bytes. If provided, append the raster and skip the
@@ -1603,6 +1604,7 @@ export default function App() {
           // for the full row including qty/rate/amt). Do not add extra newlines
           // here — the raster height controls vertical advance.
           buf.push(...raster);
+          str('.'.repeat(W - 8)); nl();
           continue;
         }
       }
@@ -1611,6 +1613,8 @@ export default function App() {
         ? nameCell + pR(qtyStr, C2) + pR(amtStr, C4)
         : nameCell + pR(qtyStr, C2) + pR(rateStr, C3) + pR(amtStr, C4)
       ); nl();
+      // Short dotted separator under each item, inset from the full-width dividers.
+      str('.'.repeat(W - 8)); nl();
     }
 
 
@@ -2171,7 +2175,7 @@ export default function App() {
                 line-height: 1.35;
             }
             #printReceiptArea * { visibility: visible !important; }
-            .rp-store-name { font-size: 14pt; font-weight: bold; text-align: center; letter-spacing: 1px; display: flex; align-items: center; justify-content: center; gap: 4px; }
+            .rp-store-name { font-size: 14pt; font-weight: bold; text-align: center; letter-spacing: 1px; display: flex; align-items: center; justify-content: center; gap: 4px; font-family: "Noto Sans Devanagari", 'Courier New', Courier, monospace; }
             .rp-logo { height: 14pt; width: auto; }
             .rp-sub { font-size: 8pt; text-align: center; }
             .rp-center { text-align: center; }
@@ -2181,7 +2185,10 @@ export default function App() {
             .receipt-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
             .receipt-table thead tr { border-bottom: 1px solid #000; }
             .receipt-table th { font-size: 8pt; font-weight: bold; padding: 1.5mm 1mm; text-transform: uppercase; }
-            .receipt-table td { font-size: 8.5pt; padding: 1.5mm 1mm; border-bottom: 1px dashed #bbb; vertical-align: top; word-break: break-word; }
+            .receipt-table td { font-size: 8.5pt; padding: 1.5mm 1mm; vertical-align: top; word-break: break-word; }
+            .receipt-table .receipt-item-name { font-family: "Noto Sans Devanagari", 'Courier New', Courier, monospace; }
+            .receipt-table .receipt-item-divider td { padding: 0; border: 0; }
+            .receipt-table .receipt-item-divider hr { width: 88%; border: 0; border-top: 1px dotted #999; margin: 0.5mm auto; }
             .receipt-table .col-item  { width: 44%; text-align: left; }
             .receipt-table .col-qty   { width: 14%; text-align: center; }
             .receipt-table .col-rate  { width: 20%; text-align: right; }
@@ -4057,12 +4064,17 @@ export default function App() {
               </thead>
               <tbody>
                 {lastReceipt.items.map((item, idx) => (
-                  <tr key={idx}>
-                    <td className="col-item">{item.name}</td>
-                    <td className="col-qty">{item.qty}{item.cartUnit && !sameUnit(item.cartUnit, item.unit) ? item.cartUnit : ''}</td>
-                    {!isShortBillMode && <td className="col-rate">{(item.rate * (item.multiplier || 1)).toFixed(2)}</td>}
-                    <td className="col-amt">{item.total.toFixed(2)}</td>
-                  </tr>
+                  <React.Fragment key={idx}>
+                    <tr>
+                      <td className="col-item receipt-item-name">{item.name_marathi || item.name}</td>
+                      <td className="col-qty">{item.qty}{item.cartUnit && !sameUnit(item.cartUnit, item.unit) ? item.cartUnit : ''}</td>
+                      {!isShortBillMode && <td className="col-rate">{(item.rate * (item.multiplier || 1)).toFixed(2)}</td>}
+                      <td className="col-amt">{item.total.toFixed(2)}</td>
+                    </tr>
+                    <tr className="receipt-item-divider">
+                      <td colSpan={isShortBillMode ? 3 : 4}><hr /></td>
+                    </tr>
+                  </React.Fragment>
                 ))}
               </tbody>
             </table>
