@@ -2,7 +2,10 @@ package com.nexuspos.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Message
@@ -10,16 +13,36 @@ import android.util.Log
 import android.view.ViewGroup
 import android.webkit.*
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewClientCompat
+import org.json.JSONObject
+import java.io.File
 
 class MainActivity : AppCompatActivity() {
 
     lateinit var webView: WebView
     lateinit var btManager: BluetoothPrintManager
+
+    // Registered before onStart, so a result also reaches a MainActivity recreated after low-memory kill
+    private val productScanLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        if (res.resultCode == RESULT_OK) deliverScanResult()
+        else webView.evaluateJavascript("window.onProductScanCancel && window.onProductScanCancel()", null)
+    }
+
+    // Web <input type="file">: the item picture box (camera or gallery) and the Excel import
+    private var fileCallback: ValueCallback<Array<Uri>>? = null
+    private val takePictureLauncher = registerForActivityResult(ActivityResultContracts.TakePicturePreview()) { bmp ->
+        finishFileChooser(bmp?.let { savePickedPhoto(it) })
+    }
+    private val getContentLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        finishFileChooser(uri)
+    }
 
     companion object {
         private const val TAG = "NexusPOS"
@@ -37,12 +60,13 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        keepClearOfSystemBars(findViewById(R.id.root))
 
         btManager = BluetoothPrintManager(this)
         webView = findViewById(R.id.webView)
 
         setupWebView()
-        requestAllPermissions()
+        // No permission prompts at start: camera, microphone and Bluetooth are asked for when a feature needs them
         webView.loadUrl("https://appassets.androidplatform.net/index.html")
     }
 
@@ -68,6 +92,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.addJavascriptInterface(AndroidBtBridge(this), "AndroidBT")
+        webView.addJavascriptInterface(AndroidScanBridge(this), "AndroidScan")
+        webView.addJavascriptInterface(AndroidAppBridge(this), "AndroidApp")
 
         webView.webViewClient = object : WebViewClientCompat() {
 
@@ -152,9 +178,41 @@ class MainActivity : AppCompatActivity() {
                 return true
             }
 
-            // Grant camera / microphone to web app automatically (already requested at OS level)
+            // <input type="file">: capture + image → camera (small preview picture; the web app shrinks it to
+            // 240 px anyway), otherwise the system picker. Without this, file inputs do nothing in the app.
+            override fun onShowFileChooser(
+                view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams
+            ): Boolean {
+                fileCallback?.onReceiveValue(null)
+                fileCallback = callback
+                val accept = params.acceptTypes.map { it.trim() }.filter { it.isNotEmpty() }
+                val imagesOnly = accept.isNotEmpty() && accept.all { it.startsWith("image/") }
+                val mime = if (accept.size == 1 && accept[0].contains('/')) accept[0] else if (imagesOnly) "image/*" else "*/*"
+                if (imagesOnly && params.isCaptureEnabled) {
+                    try { takePictureLauncher.launch(null); return true }
+                    catch (e: Exception) { Log.w(TAG, "Camera picker unavailable: ${e.javaClass.simpleName}") }
+                }
+                return try {
+                    getContentLauncher.launch(mime)
+                    true
+                } catch (e: Exception) {
+                    Log.w(TAG, "File picker unavailable: ${e.javaClass.simpleName}")
+                    fileCallback = null
+                    false
+                }
+            }
+
+            // The web app wants the camera (barcode scan) or microphone (voice search): ask Android now, then answer
             override fun onPermissionRequest(request: PermissionRequest?) {
-                request?.grant(request.resources)
+                request ?: return
+                val needed = request.resources.mapNotNull {
+                    when (it) {
+                        PermissionRequest.RESOURCE_VIDEO_CAPTURE -> Manifest.permission.CAMERA
+                        PermissionRequest.RESOURCE_AUDIO_CAPTURE -> Manifest.permission.RECORD_AUDIO
+                        else -> null
+                    }
+                }
+                runOnUiThread { withPermissions(needed) { ok -> if (ok) request.grant(request.resources) else request.deny() } }
             }
 
             // Geolocation prompt (not needed but prevents silent failures)
@@ -245,43 +303,89 @@ class MainActivity : AppCompatActivity() {
         webView.evaluateJavascript("javascript:$js", null)
     }
 
-    private fun requestAllPermissions() {
-        val needed = mutableListOf(
-            Manifest.permission.CAMERA,
-            Manifest.permission.RECORD_AUDIO
-        )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            needed += Manifest.permission.BLUETOOTH_CONNECT
-            needed += Manifest.permission.BLUETOOTH_SCAN
-        } else {
-            needed += Manifest.permission.BLUETOOTH
-            needed += Manifest.permission.BLUETOOTH_ADMIN
-            needed += Manifest.permission.ACCESS_FINE_LOCATION
-        }
+    // ── File inputs ──────────────────────────────────────────────────────────
 
-        val denied = needed.filter {
+    private fun finishFileChooser(uri: Uri?) {
+        fileCallback?.onReceiveValue(if (uri != null) arrayOf(uri) else null)
+        fileCallback = null
+    }
+
+    /** Camera preview picture → a JPEG file the WebView can read. */
+    private fun savePickedPhoto(bmp: Bitmap): Uri? = try {
+        val file = File(cacheDir, "picked_photo.jpg")
+        file.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        Uri.fromFile(file)
+    } catch (e: Exception) {
+        Log.w(TAG, "Could not save the picked photo: ${e.message}")
+        null
+    }
+
+    // ── Add item from photos ─────────────────────────────────────────────────
+
+    fun launchProductScan() {
+        ProductScanActivity.resultFile(this).delete()
+        productScanLauncher.launch(Intent(this, ProductScanActivity::class.java))
+    }
+
+    /** Hand the scan result to the web app; if the page is not ready, keep the file for takePendingScanResult(). */
+    private fun deliverScanResult() {
+        val file = ProductScanActivity.resultFile(this)
+        if (!file.exists()) return
+        val json = try { file.readText() } catch (e: Exception) { return }
+        val js = "(function(){if(window.onProductScanResult){window.onProductScanResult(" +
+                JSONObject.quote(json) + ");return 'ok';}return 'no';})()"
+        webView.evaluateJavascript(js) { r -> if (r == "\"ok\"") synchronized(this) { file.delete() } }
+    }
+
+    @Synchronized
+    fun takePendingScanResult(): String? {
+        val file = ProductScanActivity.resultFile(this)
+        if (!file.exists()) return null
+        return try { file.readText().also { file.delete() } } catch (e: Exception) { null }
+    }
+
+    // ── Permissions, asked only when a feature needs them ────────────────────
+
+    private val permissionCallbacks = mutableMapOf<Int, (Boolean) -> Unit>()
+    private var nextPermissionRequest = PERMISSION_REQUEST
+
+    /** Runs [then] with true when all [permissions] are granted (asking Android first if needed), else false. */
+    fun withPermissions(permissions: List<String>, then: (Boolean) -> Unit) {
+        val missing = permissions.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
-        if (denied.isNotEmpty()) {
-            ActivityCompat.requestPermissions(this, denied.toTypedArray(), PERMISSION_REQUEST)
-        }
+        if (missing.isEmpty()) { then(true); return }
+        val code = nextPermissionRequest++
+        permissionCallbacks[code] = then
+        ActivityCompat.requestPermissions(this, missing.toTypedArray(), code)
     }
+
+    /** Printing to a paired printer: Android 12+ asks for "Nearby devices"; older Android grants it at install. */
+    fun bluetoothPermissions(): List<String> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+            listOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN)
+        else emptyList()
 
     override fun onRequestPermissionsResult(
         requestCode: Int, permissions: Array<String>, grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == PERMISSION_REQUEST) {
-            val denied = permissions.filterIndexed { i, _ ->
-                grantResults.getOrElse(i) { PackageManager.PERMISSION_DENIED } != PackageManager.PERMISSION_GRANTED
-            }
-            if (denied.isNotEmpty()) {
-                Toast.makeText(
-                    this,
-                    "Some features need permissions: ${denied.joinToString { it.substringAfterLast('.') }}",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
+        val callback = permissionCallbacks.remove(requestCode) ?: return
+        val granted = grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }
+        if (!granted) {
+            Toast.makeText(this, "Allow the permission in Settings → Apps → Kirana POS to use this feature", Toast.LENGTH_LONG).show()
+        }
+        callback(granted)
+    }
+
+    /** Android 15+ draws apps under the status and navigation bars: pad the content so nothing hides behind them. */
+    private fun keepClearOfSystemBars(view: android.view.View) {
+        ViewCompat.setOnApplyWindowInsetsListener(view) { v, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime()
+            )
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            WindowInsetsCompat.CONSUMED
         }
     }
 
