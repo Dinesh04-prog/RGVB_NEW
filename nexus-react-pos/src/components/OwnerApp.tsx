@@ -349,8 +349,18 @@ export default function OwnerApp({ initialReviewId, reviewOnly = false }: { init
     let cancelled = false;
 
     if (isFirebaseReady) {
-      localforage.getItem('custom_inventory').then(cached => {
-        if (!cancelled && Array.isArray(cached) && cached.length > 0) setInventory(cached as InventoryItem[]);
+      localforage.getItem('custom_inventory').then(async cached => {
+        if (!cancelled && Array.isArray(cached) && cached.length > 0) {
+          setInventory(cached as InventoryItem[]);
+        } else if (!cancelled) {
+          try {
+            const r = await fetch('/inventory.json');
+            if (r.ok) {
+              const json = await r.json();
+              if (!cancelled && Array.isArray(json) && json.length > 0) setInventory(json);
+            }
+          } catch { /* network unavailable */ }
+        }
       });
       // An empty cloud list is only trusted after the cloud has had items (= the last item was deleted);
       // a brand-new project starts empty and must not wipe the offline copy.
@@ -952,7 +962,6 @@ function DashboardCard({ session: s, onOpen }: { session: ReviewSession; onOpen:
 }
 
 // ── OwnerReviewPage — POS-style full-page review ─────────────────────────────
-
 // A bill line on the review page. `_key` identifies the line (the cashier's cart can hold the same item id twice);
 // `_orig` is the index of the cashier's line it came from (null = added by the owner). Both are dropped on approve.
 interface RvLine extends CartItem { _key: string; _orig: number | null }
@@ -1062,7 +1071,8 @@ function OwnerReviewPage({ reviewId, onBack, inventory, fuse }: {
     lineSeq.current += 1;
     setLines(prev => [...prev, {
       id: item.id, name: formatName(item.name_marathi || item.name), unit: item.unit || 'unit',
-      qty, rate, total: lineTotal(qty, rate, multiplier), cartUnit, multiplier,
+      qty, rate, purchase_price: item.purchase_price || 0,
+      total: lineTotal(qty, rate, multiplier), cartUnit, multiplier,
       _key: `n${lineSeq.current}-${item.id}`, _orig: null,
     }]);
     setAddModal(null);
@@ -1078,6 +1088,13 @@ function OwnerReviewPage({ reviewId, onBack, inventory, fuse }: {
 
   const badCount = lines.filter(isBadLine).length;
 
+  const getItemProfit = (c: CartItem): number | null => {
+    const pp = (c.purchase_price && c.purchase_price > 0)
+      ? c.purchase_price
+      : (inventory.find(i => i.id === c.id)?.purchase_price || 0);
+    if (!pp || pp <= 0) return null;
+    return c.total - pp * c.qty * (c.multiplier ?? 1);
+  };
   const handleApprove = async () => {
     if (lines.length === 0) { alert('Bill is empty — add items or reject.'); return; }
     if (badCount > 0) { alert(`${badCount} line${badCount > 1 ? 's have' : ' has'} quantity or rate 0 (shown in red). Fix or remove ${badCount > 1 ? 'them' : 'it'}.`); return; }
@@ -1134,12 +1151,22 @@ function OwnerReviewPage({ reviewId, onBack, inventory, fuse }: {
   const wasQty = (l: RvLine) => { const o = origOf(l); return o && Math.abs(o.qty - l.qty) > 1e-9 ? o.qty : null; };
   const wasRate = (l: RvLine) => { const o = origOf(l); return o && Math.abs(lineRate(o) - lineRate(l)) > 0.0005 ? round3(lineRate(o)) : null; };
 
-  const nameCell = (l: RvLine) => (
-    <>
-      {l.name.toUpperCase()} <small style={{ color: '#6c757d', fontWeight: 400 }}>({lineUnit(l)})</small>
-      {l._orig === null && <span className="o-new-tag">NEW</span>}
-    </>
-  );
+  const nameCell = (l: RvLine) => {
+    const itemProfit = getItemProfit(l);
+    return (
+      <>
+        <div>
+          {l.name.toUpperCase()} <small style={{ color: '#6c757d', fontWeight: 400 }}>({lineUnit(l)})</small>
+          {l._orig === null && <span className="o-new-tag">NEW</span>}
+        </div>
+        {itemProfit !== null && (
+          <div style={{ fontSize: '0.68rem', color: '#DC2626', fontWeight: 600, marginTop: 1 }}>
+            Profit: {fmt(itemProfit)}
+          </div>
+        )}
+      </>
+    );
+  };
   const qtyInput = (l: RvLine, fullWidth = false) => (
     <input type="number" inputMode="decimal" className={`o-edit-input${!(l.qty > 0) ? ' bad' : ''}`} style={fullWidth ? { width: '100%' } : undefined}
       value={isNaN(l.qty) ? '' : l.qty} min={0} step={0.1}
@@ -1213,7 +1240,12 @@ function OwnerReviewPage({ reviewId, onBack, inventory, fuse }: {
 
         {/* Total bar */}
         <div className="o-total-bar">
-          <h3 style={{ margin: 0, fontWeight: 700 }}>TOTAL: {fmt(totalAmt)}</h3>
+          <div>
+            <h3 style={{ margin: 0, fontWeight: 700 }}>TOTAL: {fmt(totalAmt)}</h3>
+            <div style={{ fontSize: '0.72rem', color: '#fca5a5', fontWeight: 700, marginTop: 2 }}>
+              Net Profit: {fmt(lines.reduce((s, c) => { const p = getItemProfit(c); return p !== null ? s + p : s; }, 0))}
+            </div>
+          </div>
           <span style={{ fontSize: '0.8rem', opacity: 0.75, textAlign: 'right' }}>
             {lines.length} item{lines.length === 1 ? '' : 's'}
             {Math.abs(totalAmt - cartTotal(origCart)) > 0.005 && <><br />sent: {fmt(cartTotal(origCart))}</>}
@@ -1327,7 +1359,7 @@ function OwnerReviewPage({ reviewId, onBack, inventory, fuse }: {
               <span style={{ fontSize: '1rem', minWidth: 0, overflowWrap: 'anywhere' }}>{formatName(addModal.item.name_marathi || addModal.item.name_eng || addModal.item.name)}</span>
               <button className="o-close-btn" onClick={() => setAddModal(null)} aria-label="Close">✕</button>
             </div>
-            <div style={{ fontSize: '0.78rem', color: '#888', marginBottom: 12 }}>({addModal.item.unit || 'unit'}) · MRP: {fmt(addModal.item.purchase_price || addModal.item.price || 0)}{addModal.item.brand && ` · ${addModal.item.brand}`}</div>
+            <div style={{ fontSize: '0.78rem', color: '#888', marginBottom: 12 }}>({addModal.item.unit || 'unit'}) · Purchase: {fmt(addModal.item.purchase_price || addModal.item.price || 0)}{addModal.item.brand && ` · ${addModal.item.brand}`}</div>
             <label className="o-label">Quantity</label>
             <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
               <input type="number" inputMode="decimal" className="o-modal-input" style={{ flex: 1, minWidth: 0 }} value={isNaN(addModal.qty) ? '' : addModal.qty} min={0} step={0.1} autoFocus

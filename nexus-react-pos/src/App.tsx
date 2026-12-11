@@ -103,8 +103,8 @@ export default function App() {
   const [quickAddItem, setQuickAddItem] = useState<{ name: string; price: string; unit: string; barcode?: string } | null>(null);
 
   // Reports state
-  const [totalProfit, setTotalProfit] = useState(0);
   const [allSales, setAllSales] = useState<Receipt[]>([]);
+  const [reportRange, setReportRange] = useState<'today' | 'week' | 'month' | 'all'>('all');
 
   // Customer state
   const [customerName, setCustomerName] = useState("");
@@ -187,10 +187,21 @@ export default function App() {
     if (isFirebaseReady) {
       // Firebase mode: Firestore is the source of truth.
       // Show cached data instantly while Firestore loads.
-      localforage.getItem('custom_inventory').then((cached) => {
+      localforage.getItem('custom_inventory').then(async (cached) => {
         if (cached && Array.isArray(cached) && (cached as InventoryItem[]).length > 0) {
           setInventory(cached as InventoryItem[]);
           setFuse(new Fuse(cached as InventoryItem[], fuseOptions));
+        } else {
+          try {
+            const res = await fetch("/inventory.json");
+            if (res.ok) {
+              const json = await res.json();
+              if (Array.isArray(json) && json.length > 0) {
+                setInventory(json);
+                setFuse(new Fuse(json, fuseOptions));
+              }
+            }
+          } catch (_) {}
         }
       });
       // Subscribe to full inventory — fires on every add/edit/delete.
@@ -253,8 +264,6 @@ export default function App() {
     if (activeTab === "reports" || activeTab === "customers" || activeTab === "receipts") {
       getSalesHistory().then((sales: Receipt[]) => {
         setAllSales(sales);
-        const total = sales.reduce((acc: number, sale: Receipt) => acc + sale.total, 0);
-        setTotalProfit(total);
       });
     }
     if (activeTab === 'shortbilling') {
@@ -938,6 +947,7 @@ export default function App() {
         unit: item.unit || "unit",
         qty,
         rate,
+        purchase_price: (item as any).purchase_price || 0,
         total: calcTotal,
         cartUnit,
         multiplier
@@ -1909,6 +1919,19 @@ export default function App() {
   const cartTotal = cart.reduce((sum, item) => sum + item.total, 0);
   const sbCartTotal = sbCart.reduce((sum, item) => sum + item.total, 0);
 
+  const getCartItemProfit = (c: CartItem): number | null => {
+    const pp = (c.purchase_price && c.purchase_price > 0)
+      ? c.purchase_price
+      : (inventory.find(i => i.id === c.id)?.purchase_price || 0);
+    if (!pp || pp <= 0) return null;
+    return c.total - pp * c.qty * (c.multiplier || 1);
+  };
+
+  const cartNetProfit = cart.reduce((sum, item) => {
+    const p = getCartItemProfit(item);
+    return p !== null ? sum + p : sum;
+  }, 0);
+
   // Stock filtering — substring first, Fuse fuzzy fallback on miss
   const filteredStock = (() => {
     if (!stockQuery) return inventory;
@@ -2462,7 +2485,12 @@ export default function App() {
             </div>
 
             <div className="total-bar shadow-lg">
-              <h3 style={{ margin: 0, fontWeight: 'bold' }}>TOTAL: ₹{cartTotal.toFixed(3)}</h3>
+              <div>
+                <h3 style={{ margin: 0, fontWeight: 'bold' }}>TOTAL: ₹{cartTotal.toFixed(3)}</h3>
+                <div style={{ fontSize: '0.72rem', color: '#fca5a5', fontWeight: 700, marginTop: 2 }}>
+                  Net Profit: ₹{cartNetProfit.toFixed(2)}
+                </div>
+              </div>
               <button className="checkout-btn" onClick={checkout}>CHECKOUT ➤</button>
             </div>
 
@@ -2480,9 +2508,18 @@ export default function App() {
                     </tr>
                   </thead>
                   <tbody>
-                    {cart.map((c, i) => (
+                    {cart.map((c, i) => {
+                      const itemProfit = getCartItemProfit(c);
+                      return (
                       <tr key={i}>
-                        <td style={{ fontWeight: 'bold', cursor: 'pointer', color: '#0a3d62' }} onClick={() => editCartItem(i)}>{c.name.toUpperCase()} <small style={{ color: '#6c757d' }}>({c.unit})</small></td>
+                        <td style={{ fontWeight: 'bold', cursor: 'pointer', color: '#0a3d62' }} onClick={() => editCartItem(i)}>
+                          <div>{c.name.toUpperCase()} <small style={{ color: '#6c757d' }}>({c.unit})</small></div>
+                          {itemProfit !== null && (
+                            <div style={{ fontSize: '0.68rem', color: '#DC2626', fontWeight: 600, marginTop: 1 }}>
+                              Profit: ₹{itemProfit.toFixed(2)}
+                            </div>
+                          )}
+                        </td>
                         <td style={{ textAlign: 'center' }}>{c.qty} {c.cartUnit && !sameUnit(c.cartUnit, c.unit) ? c.cartUnit : ""}</td>
                         <td style={{ textAlign: 'center' }}>₹{(c.rate * (c.multiplier || 1)).toFixed(3)}</td>
                         <td style={{ textAlign: 'center', fontWeight: 'bold', color: '#0d6efd' }}>₹{c.total.toFixed(3)}</td>
@@ -2490,7 +2527,8 @@ export default function App() {
                           <button className="btn-action danger" onClick={() => removeCartItem(i)}>✕</button>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -2498,13 +2536,20 @@ export default function App() {
 
             {/* Mobile: Card view */}
             <div className="mobile-cart-card">
-              {cart.map((c, i) => (
+              {cart.map((c, i) => {
+                const itemProfit = getCartItemProfit(c);
+                return (
                 <div key={i} className="card" style={{ padding: '14px', marginBottom: '8px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
                     <div style={{ flex: 1, cursor: 'pointer', minWidth: 0 }} onClick={() => editCartItem(i)}>
                       <div style={{ fontWeight: 'bold', fontSize: '1rem', color: '#0a3d62', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                         {c.name.toUpperCase()} <small style={{ color: '#6c757d', fontWeight: 'normal' }}>({c.unit})</small>
                       </div>
+                      {itemProfit !== null && (
+                        <div style={{ fontSize: '0.68rem', color: '#DC2626', fontWeight: 600, marginTop: 1 }}>
+                          Profit: ₹{itemProfit.toFixed(2)}
+                        </div>
+                      )}
                       <div style={{ display: 'flex', gap: '12px', marginTop: '5px', fontSize: '0.88rem', color: '#555', flexWrap: 'wrap' }}>
                         <span>Qty: <b>{c.qty}{c.cartUnit && !sameUnit(c.cartUnit, c.unit) ? ` ${c.cartUnit}` : ""}</b></span>
                         <span>Rate: <b>₹{(c.rate * (c.multiplier || 1)).toFixed(2)}</b></span>
@@ -2517,7 +2562,8 @@ export default function App() {
                     </div>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}
@@ -2959,20 +3005,198 @@ export default function App() {
           </div>
         )}
 
-        {activeTab === 'reports' && (
-          <div style={{ textAlign: 'center' }}>
-            <h2 style={{ fontWeight: 'bold', marginBottom: '1rem' }}>Reports</h2>
-            <div className="card" style={{ padding: '3rem' }}>
-              <h6 style={{ color: '#6c757d', fontSize: '0.875rem', fontWeight: 'bold' }}>TOTAL NET PROFIT (OFFLINE SALES)</h6>
-              <h1 className="reports-profit" style={{ color: '#198754', fontWeight: 'bold', margin: '1rem 0' }}>₹{totalProfit.toFixed(2)}</h1>
+        {activeTab === 'reports' && (() => {
+          const now = new Date();
+          const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+          const startOfWeek = startOfToday - 6 * 86400000;
+          const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+
+          const filteredSales = allSales.filter(sale => {
+            if (reportRange === 'all') return true;
+            const ts = Date.parse(sale.date);
+            if (isNaN(ts)) return false;
+            if (reportRange === 'today') return ts >= startOfToday;
+            if (reportRange === 'week') return ts >= startOfWeek;
+            return ts >= startOfMonth;
+          });
+
+          let totalRevenue = 0;
+          let netProfit = 0;
+          let totalCost = 0;
+          let totalItemsSold = 0;
+          let itemsMissingCost = 0;
+
+          const itemMap = new Map<string, { name: string; qty: number; revenue: number; profit: number }>();
+
+          filteredSales.forEach(sale => {
+            totalRevenue += sale.total || 0;
+            (sale.items || []).forEach(c => {
+              totalItemsSold += c.qty || 0;
+              const p = getCartItemProfit(c);
+              const itemProfit = p !== null ? p : 0;
+              if (p !== null) {
+                netProfit += p;
+                totalCost += (c.total - p);
+              } else {
+                itemsMissingCost += 1;
+              }
+              const key = c.id || c.name;
+              const cur = itemMap.get(key) || { name: c.name, qty: 0, revenue: 0, profit: 0 };
+              cur.qty += c.qty || 0;
+              cur.revenue += c.total || 0;
+              cur.profit += itemProfit;
+              itemMap.set(key, cur);
+            });
+          });
+
+          const billCount = filteredSales.length;
+          const avgBill = billCount > 0 ? totalRevenue / billCount : 0;
+          const marginPct = totalRevenue > 0 ? (netProfit / totalRevenue) * 100 : 0;
+          const topItems = Array.from(itemMap.values()).sort((a, b) => b.revenue - a.revenue).slice(0, 5);
+          const recentBills = [...filteredSales].reverse().slice(0, 15);
+          const lowStockCount = inventory.filter(i => (i.stock_quantity ?? i.stock_qty ?? 0) < 10).length;
+
+          const rangeOptions: Array<{ id: 'today' | 'week' | 'month' | 'all'; label: string }> = [
+            { id: 'today', label: 'Today' },
+            { id: 'week', label: '7 Days' },
+            { id: 'month', label: 'This Month' },
+            { id: 'all', label: 'All Time' },
+          ];
+
+          return (
+          <div style={{ textAlign: 'left' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: '1rem' }}>
+              <h2 style={{ fontWeight: 'bold', margin: 0 }}>Sales & Profit Reports</h2>
               <button
                 onClick={() => {
-                  getSalesHistory().then((sales: Receipt[]) => setTotalProfit(sales.reduce((a: number, b: Receipt) => a + b.total, 0)));
+                  getSalesHistory().then((sales: Receipt[]) => {
+                    setAllSales(sales);
+                  });
                 }}
-                style={{ background: 'transparent', border: '1px solid #0d6efd', color: '#0d6efd', padding: '5px 15px', borderRadius: '5px', cursor: 'pointer' }}
+                style={{ background: 'white', border: '1.5px solid #0a3d62', color: '#0a3d62', padding: '7px 14px', borderRadius: '8px', cursor: 'pointer', fontWeight: 700, fontSize: '0.85rem' }}
               >
-                Refresh
+                🔄 Refresh
               </button>
+            </div>
+
+            {/* Period filter pills */}
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: '1rem' }}>
+              {rangeOptions.map(opt => (
+                <button
+                  key={opt.id}
+                  onClick={() => setReportRange(opt.id)}
+                  style={{
+                    padding: '7px 14px',
+                    borderRadius: '999px',
+                    border: reportRange === opt.id ? 'none' : '1px solid #cbd5e1',
+                    background: reportRange === opt.id ? '#0a3d62' : 'white',
+                    color: reportRange === opt.id ? 'white' : '#334155',
+                    fontWeight: 700,
+                    fontSize: '0.82rem',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Summary KPI cards */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10, marginBottom: '1rem' }}>
+              <div className="card" style={{ marginBottom: 0, padding: '14px', borderLeft: '4px solid #0d6efd' }}>
+                <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Total Sales</div>
+                <div style={{ fontSize: '1.45rem', fontWeight: 900, color: '#0a3d62', marginTop: 4 }}>₹{totalRevenue.toFixed(2)}</div>
+                <div style={{ fontSize: '0.75rem', color: '#64748b', marginTop: 2 }}>{billCount} bill{billCount === 1 ? '' : 's'}</div>
+              </div>
+
+              <div className="card" style={{ marginBottom: 0, padding: '14px', borderLeft: '4px solid #16A34A' }}>
+                <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Net Profit</div>
+                <div style={{ fontSize: '1.45rem', fontWeight: 900, color: netProfit >= 0 ? '#16A34A' : '#DC2626', marginTop: 4 }}>₹{netProfit.toFixed(2)}</div>
+                <div style={{ fontSize: '0.75rem', color: '#64748b', marginTop: 2 }}>Margin: {marginPct.toFixed(1)}%</div>
+              </div>
+
+              <div className="card" style={{ marginBottom: 0, padding: '14px', borderLeft: '4px solid #f59e0b' }}>
+                <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Purchase Cost</div>
+                <div style={{ fontSize: '1.45rem', fontWeight: 900, color: '#b45309', marginTop: 4 }}>₹{totalCost.toFixed(2)}</div>
+                <div style={{ fontSize: '0.75rem', color: '#64748b', marginTop: 2 }}>{itemsMissingCost > 0 ? `${itemsMissingCost} items missing PR` : 'All items have PR'}</div>
+              </div>
+
+              <div className="card" style={{ marginBottom: 0, padding: '14px', borderLeft: '4px solid #6366f1' }}>
+                <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Avg Bill Value</div>
+                <div style={{ fontSize: '1.45rem', fontWeight: 900, color: '#4338ca', marginTop: 4 }}>₹{avgBill.toFixed(2)}</div>
+                <div style={{ fontSize: '0.75rem', color: '#64748b', marginTop: 2 }}>{totalItemsSold.toFixed(1).replace(/\.0$/, '')} items sold</div>
+              </div>
+            </div>
+
+            {/* Low stock quick alert */}
+            {lowStockCount > 0 && (
+              <div
+                onClick={() => setActiveTab('inventory')}
+                style={{ background: '#FEF2F2', border: '1px solid #FCA5A5', color: '#B91C1C', borderRadius: 12, padding: '10px 14px', marginBottom: '1rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer', fontWeight: 700, fontSize: '0.86rem' }}
+              >
+                <span>⚠️ {lowStockCount} item{lowStockCount === 1 ? '' : 's'} running low on stock (&lt; 10)</span>
+                <span style={{ textDecoration: 'underline' }}>View Inventory →</span>
+              </div>
+            )}
+
+            {/* Top selling items */}
+            <div className="card" style={{ padding: '16px', marginBottom: '1rem' }}>
+              <h4 style={{ margin: '0 0 10px', color: '#0a3d62', fontWeight: 800, fontSize: '0.95rem' }}>🏆 TOP SELLING ITEMS</h4>
+              {topItems.length === 0 ? (
+                <div style={{ color: '#9ca3af', fontSize: '0.85rem', padding: '10px 0' }}>No sales in this period yet.</div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {topItems.map((it, idx) => (
+                    <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: idx < topItems.length - 1 ? '1px solid #f1f5f9' : 'none', paddingBottom: idx < topItems.length - 1 ? 8 : 0, gap: 10 }}>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontWeight: 700, fontSize: '0.88rem', color: '#1e293b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {idx + 1}. {it.name}
+                        </div>
+                        <div style={{ fontSize: '0.74rem', color: '#64748b' }}>Qty sold: {it.qty.toFixed(2).replace(/\.00$/, '')}</div>
+                      </div>
+                      <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                        <div style={{ fontWeight: 800, color: '#0a3d62', fontSize: '0.9rem' }}>₹{it.revenue.toFixed(2)}</div>
+                        <div style={{ fontSize: '0.72rem', color: '#16A34A', fontWeight: 700 }}>Profit: ₹{it.profit.toFixed(2)}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Recent bills */}
+            <div className="card" style={{ padding: '16px', marginBottom: '1rem' }}>
+              <h4 style={{ margin: '0 0 10px', color: '#0a3d62', fontWeight: 800, fontSize: '0.95rem' }}>🧾 RECENT BILLS ({billCount})</h4>
+              {recentBills.length === 0 ? (
+                <div style={{ color: '#9ca3af', fontSize: '0.85rem', padding: '10px 0' }}>No bills recorded in this period.</div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {recentBills.map((r, idx) => {
+                    const billProfit = (r.items || []).reduce((s, c) => {
+                      const p = getCartItemProfit(c);
+                      return p !== null ? s + p : s;
+                    }, 0);
+                    return (
+                      <div key={`${r.receipt_no}-${idx}`} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: idx < recentBills.length - 1 ? '1px solid #f1f5f9' : 'none', paddingBottom: idx < recentBills.length - 1 ? 8 : 0, gap: 10 }}>
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ fontWeight: 700, fontSize: '0.88rem', color: '#0a3d62' }}>
+                            {r.receipt_no} {r.isShortBill ? '· Short Bill' : ''} {r.customerName ? `· ${r.customerName}` : ''}
+                          </div>
+                          <div style={{ fontSize: '0.73rem', color: '#64748b' }}>
+                            {r.date} · {(r.items || []).length} item{(r.items || []).length === 1 ? '' : 's'}
+                          </div>
+                        </div>
+                        <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                          <div style={{ fontWeight: 800, color: '#0d6efd', fontSize: '0.92rem' }}>₹{(r.total || 0).toFixed(2)}</div>
+                          <div style={{ fontSize: '0.72rem', color: billProfit >= 0 ? '#16A34A' : '#DC2626', fontWeight: 700 }}>
+                            Profit: ₹{billProfit.toFixed(2)}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {isFirebaseReady && (
@@ -3000,7 +3224,7 @@ export default function App() {
                       try {
                         const added = await restoreSalesFromCloud();
                         setCloudMsg(added ? `✅ ${added} bills restored to this phone.` : '✅ This phone already has every bill.');
-                        getSalesHistory().then((sales: Receipt[]) => setTotalProfit(sales.reduce((a: number, b: Receipt) => a + b.total, 0)));
+                        getSalesHistory().then((sales: Receipt[]) => setAllSales(sales));
                       } catch (err) {
                         console.error(err); setCloudMsg('⚠️ Could not reach the cloud. Check the internet and try again.');
                       }
@@ -3033,7 +3257,8 @@ export default function App() {
               </div>
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {activeTab === 'printer' && (
           <div>

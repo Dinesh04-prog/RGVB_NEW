@@ -8,6 +8,7 @@ export interface CartItem {
   unit: string;
   qty: number;
   rate: number;
+  purchase_price?: number;
   total: number;
   cartUnit?: string;
   multiplier?: number;
