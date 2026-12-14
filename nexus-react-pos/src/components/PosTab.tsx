@@ -1,0 +1,2376 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import Fuse from 'fuse.js';
+import localforage from 'localforage';
+import type { CartItem, Receipt } from '../lib/db';
+import type { ShopBrand } from '../lib/shopBrand';
+import {
+  getSalesHistory,
+} from '../lib/db';
+import {
+  HINGLISH_TO_MARATHI,
+  normalizeForSearch,
+  parseUserQuery,
+  scoreCandidate,
+  translateHinglishToMarathi,
+} from '../lib/phonetic';
+import {
+  getUnitMultiplier,
+  isDozenUnit,
+  isPieceUnit,
+  sameUnit,
+  STANDARD_UNITS,
+} from '../lib/units';
+import { itemNameFields } from '../lib/itemNames';
+import { imageFileToThumbnail } from '../lib/itemImage';
+import { qrDataUrl, upiPayLink } from '../lib/upiQr';
+import PosReportsView from './PosReportsView';
+import { PosCustomersView, PosInventoryView, PosReceiptsView } from './PosSubViews';
+import {
+  IconArrowLeft,
+  IconBarChart,
+  IconBilling,
+  IconCalendar,
+  IconCamera,
+  IconCheckCircle,
+  IconChevronRight,
+  IconDownload,
+  IconMail,
+  IconMapPin,
+  IconMessageCircle,
+  IconPackage,
+  IconPause,
+  IconPhone,
+  IconPlay,
+  IconPrinter,
+  IconQrCode,
+  IconReceipt,
+  IconScanBarcode,
+  IconSearch,
+  IconSettings,
+  IconSmartphone,
+  IconTag,
+  IconTrendingUp,
+  IconUser,
+  IconUsers,
+  IconWallet,
+  IconX,
+} from './PosIcons';
+import './PosTab.css';
+
+export interface PosInventoryItem {
+  id: string;
+  name: string;
+  name_marathi?: string;
+  name_eng?: string;
+  brand?: string;
+  search_key?: string;
+  unit: string;
+  price: number;
+  stock_quantity?: number;
+  stock_qty?: number;
+  purchase_price?: number;
+  barcode?: string;
+  unit_rates?: Record<string, number>;
+  net_qty?: string;
+  full_name_eng?: string;
+  image?: string;
+}
+
+interface HeldPosBill {
+  id: string;
+  cart: CartItem[];
+  customerName: string;
+  customerPhone: string;
+  heldAt: number;
+}
+
+type PosBottomTab = 'billing' | 'inventory' | 'receipts' | 'customers';
+
+interface PosTabProps {
+  inventory: PosInventoryItem[];
+  fuse: Fuse<PosInventoryItem> | null;
+  brandIndex: Set<string>;
+  brand: ShopBrand;
+  user: { name: string; email: string; picture?: string } | null;
+  favoriteIds: Set<string>;
+  cart: CartItem[];
+  setCart: React.Dispatch<React.SetStateAction<CartItem[]>>;
+  onScanBarcode: () => void;
+  onScanInventoryBarcode: () => void;
+  onOpenQuickAdd: (prefill: { name: string; price: string; unit: string; barcode?: string }) => void;
+  onUpdateItemImage?: (item: PosInventoryItem, imageDataUrl: string) => void;
+  onAddInventoryItem: () => void;
+  onEditInventoryItem: (item: PosInventoryItem) => void;
+  onToggleFavorite: (id: string) => void;
+  onDeleteInventoryItem: (item: PosInventoryItem) => void;
+  onImportExcel: () => void;
+  onExportExcel: () => void;
+  uploadStatus: string;
+  xlsxFileName: string;
+  onCheckoutBill: (
+    items: CartItem[],
+    total: number,
+    customerName: string,
+    customerPhone: string,
+  ) => Promise<Receipt>;
+  onPrintBt: (receipt: Receipt) => void;
+  onShareWhatsApp: (receipt: Receipt) => void;
+  onSwitchTab: (tab: 'inventory' | 'receipts' | 'customers' | 'reports' | 'printer') => void;
+  onUpdateBrand?: (updates: Partial<ShopBrand>) => Promise<void>;
+  onConnectBt: () => void;
+  onDisconnectBt: () => void;
+  onBackupData: () => void;
+  onLogout: () => void;
+  lastReceipt: Receipt | null;
+  btConnected: boolean;
+  btStatus: 'idle' | 'connecting' | 'connected' | 'error';
+  btDeviceName: string;
+  toastMessage: string;
+}
+
+const PAGE_SIZE = 45;
+
+const formatDisplayName = (name: string) =>
+  (name || '').replace(/\s*\([\d.\s]*(kg|g|gm|ml|l|L|Piece|Pack|Pack of \d+|unit|liter|litre)\)\s*$/i, '').trim();
+
+const formatMoney = (n: number) => {
+  const rounded = Math.round(n * 100) / 100;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2);
+};
+
+const firstGrapheme = (s: string) => {
+  const Seg = (Intl as unknown as { Segmenter?: typeof Intl.Segmenter }).Segmenter;
+  if (Seg) {
+    for (const { segment } of new Seg(undefined, { granularity: 'grapheme' }).segment(s)) {
+      return segment;
+    }
+  }
+  return Array.from(s)[0] || '';
+};
+
+const placeholderText = (eng: string, marathi: string) => {
+  const words = eng.split(/\s+/).filter((w) => /[A-Za-z0-9]/.test(w));
+  if (words.length > 1) return (words[0][0] + words[1][0]).toUpperCase();
+  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+  return firstGrapheme(marathi.trim()) || '?';
+};
+
+const cardTint = (id: string) => {
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0;
+  return h & 1 ? 'green' : 'blue';
+};
+
+const isTodayDateStr = (dateStr: string) => {
+  if (!dateStr) return false;
+  const parsed = new Date(dateStr);
+  const now = new Date();
+  if (!Number.isNaN(parsed.getTime())) {
+    return (
+      parsed.getFullYear() === now.getFullYear() &&
+      parsed.getMonth() === now.getMonth() &&
+      parsed.getDate() === now.getDate()
+    );
+  }
+  return dateStr.startsWith(now.toLocaleDateString());
+};
+
+const unitChoicesForItem = (item: PosInventoryItem, currentUnit?: string): string[] => {
+  const raw = [
+    item.unit || 'pcs',
+    ...Object.keys(item.unit_rates || {}),
+    ...(currentUnit ? [currentUnit] : []),
+    ...STANDARD_UNITS,
+  ];
+  const out: string[] = [];
+  for (const u of raw) {
+    const clean = (u || '').trim();
+    if (!clean) continue;
+    if (!out.some((existing) => sameUnit(existing, clean))) out.push(clean);
+  }
+  return out;
+};
+
+const rateAndMultForUnit = (item: PosInventoryItem, targetUnit: string) => {
+  const baseUnit = item.unit || 'pcs';
+  const dozenOfPieces = isDozenUnit(targetUnit) && isPieceUnit(baseUnit);
+  const customRate = dozenOfPieces
+    ? undefined
+    : Object.entries(item.unit_rates || {}).find(([u]) => sameUnit(u, targetUnit))?.[1];
+  const rate = customRate !== undefined ? customRate : item.price || 0;
+  const multiplier = customRate !== undefined ? 1 : getUnitMultiplier(targetUnit, baseUnit);
+  return { rate, multiplier };
+};
+
+export default function PosTab({
+  inventory,
+  fuse,
+  brandIndex,
+  brand,
+  user,
+  favoriteIds,
+  cart,
+  setCart,
+  onScanBarcode,
+  onScanInventoryBarcode,
+  onOpenQuickAdd,
+  onUpdateItemImage,
+  onAddInventoryItem,
+  onEditInventoryItem,
+  onToggleFavorite,
+  onDeleteInventoryItem,
+  onImportExcel,
+  onExportExcel,
+  uploadStatus,
+  xlsxFileName,
+  onSwitchTab,
+  onUpdateBrand,
+  onCheckoutBill,
+  onPrintBt,
+  onShareWhatsApp,
+  onConnectBt,
+  onDisconnectBt,
+  onBackupData,
+  onLogout,
+  lastReceipt,
+  btConnected,
+  btStatus,
+  btDeviceName,
+  toastMessage,
+}: PosTabProps) {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
+  const [mobileFrame, setMobileFrame] = useState(false);
+  const [subTab, setSubTab] = useState<PosBottomTab>('billing');
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [reportsOpen, setReportsOpen] = useState(false);
+  const [customerModalOpen, setCustomerModalOpen] = useState(false);
+  const [heldModalOpen, setHeldModalOpen] = useState(false);
+  const [heldModalNow, setHeldModalNow] = useState(0);
+  const [heldBills, setHeldBills] = useState<HeldPosBill[]>([]);
+  const [customerName, setCustomerName] = useState('');
+  const [customerPhone, setCustomerPhone] = useState('');
+  const [receiptPreview, setReceiptPreview] = useState<Receipt | null>(null);
+  const [checkingOut, setCheckingOut] = useState(false);
+  const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
+  const [qtyTextDrafts, setQtyTextDrafts] = useState<Record<string, string>>({});
+  const [qtyErrorIds, setQtyErrorIds] = useState<Set<string>>(new Set());
+  const [allSales, setAllSales] = useState<Receipt[]>([]);
+  const [salesStats, setSalesStats] = useState<{
+    todayCount: number;
+    todayTotal: number;
+    allCount: number;
+    allTotal: number;
+  }>({ todayCount: 0, todayTotal: 0, allCount: 0, allTotal: 0 });
+  const [cardDrafts, setCardDrafts] = useState<Record<string, { name?: string; unit?: string; effRate?: number; image?: string }>>({});
+  const [profileDraft, setProfileDraft] = useState<{
+    name: string;
+    tagline: string;
+    address: string;
+    phone: string;
+    whatsapp: string;
+    billPrefix: string;
+    upiId: string;
+    footer: string;
+    logo: string;
+  }>({
+    name: brand.name || '',
+    tagline: brand.tagline || '',
+    address: brand.address || '',
+    phone: brand.phone || '',
+    whatsapp: brand.whatsapp || '',
+    billPrefix: brand.billPrefix || '',
+    upiId: brand.upiId || '',
+    footer: brand.footer || '',
+    logo: brand.logo || '',
+  });
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileSavedMsg, setProfileSavedMsg] = useState('');
+
+  const openProfilePanel = () => {
+    refreshTodayStats();
+    setProfileDraft({
+      name: brand.name || '',
+      tagline: brand.tagline || '',
+      address: brand.address || '',
+      phone: brand.phone || '',
+      whatsapp: brand.whatsapp || '',
+      billPrefix: brand.billPrefix || '',
+      upiId: brand.upiId || '',
+      footer: brand.footer || '',
+      logo: brand.logo || '',
+    });
+    setProfileSavedMsg('');
+    setProfileOpen(true);
+  };
+
+  const handleSaveProfile = async () => {
+    if (!onUpdateBrand) return;
+    if (!profileDraft.name.trim()) {
+      alert('Shop / Company name cannot be empty.');
+      return;
+    }
+    setProfileSaving(true);
+    setProfileSavedMsg('');
+    try {
+      await onUpdateBrand({
+        name: profileDraft.name.trim(),
+        tagline: profileDraft.tagline.trim(),
+        address: profileDraft.address.trim(),
+        phone: profileDraft.phone.trim(),
+        whatsapp: profileDraft.whatsapp.trim(),
+        billPrefix: profileDraft.billPrefix.trim(),
+        upiId: profileDraft.upiId.trim(),
+        footer: profileDraft.footer.trim(),
+        logo: profileDraft.logo,
+      });
+      setProfileSavedMsg('✓ Profile saved');
+      setTimeout(() => setProfileSavedMsg(''), 2400);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Could not save profile changes.');
+    } finally {
+      setProfileSaving(false);
+    }
+  };
+
+  const handleProfileLogoChange = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const thumb = await imageFileToThumbnail(file);
+      setProfileDraft((p) => ({ ...p, logo: thumb }));
+      if (onUpdateBrand) {
+        await onUpdateBrand({ logo: thumb });
+        setProfileSavedMsg('✓ Logo updated');
+        setTimeout(() => setProfileSavedMsg(''), 2200);
+      }
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Could not load logo image.');
+    }
+  };
+
+  const refreshTodayStats = () => {
+    getSalesHistory()
+      .then((sales) => {
+        setAllSales(sales);
+        const todays = sales.filter((s) => isTodayDateStr(s.date));
+        setSalesStats({
+          todayCount: todays.length,
+          todayTotal: todays.reduce((sum, s) => sum + (Number(s.total) || 0), 0),
+          allCount: sales.length,
+          allTotal: sales.reduce((sum, s) => sum + (Number(s.total) || 0), 0),
+        });
+      })
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    refreshTodayStats();
+    localforage.getItem('pos_held_bills').then((saved) => {
+      if (Array.isArray(saved)) setHeldBills(saved as HeldPosBill[]);
+    }).catch(() => {});
+  }, []);
+
+  const inventoryMap = useMemo(() => {
+    const map = new Map<string, PosInventoryItem>();
+    for (const item of inventory) map.set(item.id, item);
+    return map;
+  }, [inventory]);
+
+  const cartById = useMemo(() => {
+    const map = new Map<string, CartItem>();
+    for (const c of cart) map.set(c.id, c);
+    return map;
+  }, [cart]);
+
+  // Search pipeline matching App.tsx's billing search (search_key, barcode, Hinglish->Marathi, Fuse)
+  const filteredProducts = useMemo(() => {
+    const raw = searchQuery.trim();
+    if (!raw) {
+      return [...inventory].sort((a, b) => {
+        const aCart = cartById.has(a.id) ? 1 : 0;
+        const bCart = cartById.has(b.id) ? 1 : 0;
+        if (aCart !== bCart) return bCart - aCart;
+        const aFav = favoriteIds.has(a.id) ? 1 : 0;
+        const bFav = favoriteIds.has(b.id) ? 1 : 0;
+        if (aFav !== bFav) return bFav - aFav;
+        const aPriced = (a.price || 0) > 0 ? 1 : 0;
+        const bPriced = (b.price || 0) > 0 ? 1 : 0;
+        return bPriced - aPriced;
+      });
+    }
+
+    const q = raw.toLowerCase();
+    const normQ0 = normalizeForSearch(q);
+
+    // Exact barcode / ID / search_key fast path
+    const fastMatches = inventory.filter((item) => {
+      const barcode = (item.barcode || '').trim().toLowerCase();
+      const id = (item.id || '').trim().toLowerCase();
+      const key = String(item.search_key || '').trim().toLowerCase();
+      if (barcode && barcode === q) return true;
+      if (id === q) return true;
+      if (key && (key === q || key.startsWith(q) || (normQ0 && normQ0 !== q && (key === normQ0 || key.startsWith(normQ0))))) {
+        return true;
+      }
+      return false;
+    });
+    if (fastMatches.length > 0) {
+      return [...fastMatches].sort(
+        (a, b) => String(a.search_key || '').length - String(b.search_key || '').length,
+      );
+    }
+
+    if (!fuse) return [];
+
+    const parsed = parseUserQuery(raw, brandIndex);
+    const hasSignals = !!(parsed.brandHint || parsed.unitHint || parsed.priceHint);
+    if (hasSignals) {
+      const nameQ = parsed.cleanQuery || '';
+      const buildVariants = (text: string): Set<string> => {
+        const v = new Set<string>();
+        if (!text) return v;
+        v.add(text);
+        const mr = translateHinglishToMarathi(text);
+        if (mr && mr !== text) v.add(mr);
+        const nr = normalizeForSearch(text);
+        if (nr && nr !== text) v.add(nr);
+        for (const word of text.split(/\s+/).filter((w) => w.length >= 2)) {
+          const d = HINGLISH_TO_MARATHI[word.toLowerCase()];
+          if (d) {
+            v.add(d);
+            v.add(text.replace(word, d));
+          }
+        }
+        return v;
+      };
+
+      let pool: PosInventoryItem[] = [];
+      if (parsed.brandHint) {
+        pool = inventory.filter((item) => {
+          const ib = (item.brand || '').toLowerCase();
+          return ib === parsed.brandHint || ib.startsWith(parsed.brandHint!) || parsed.brandHint!.startsWith(ib);
+        });
+        if (nameQ && pool.length > 0) {
+          const bFuse = new Fuse(pool, {
+            keys: [
+              { name: 'search_key', weight: 3 },
+              { name: 'name_marathi', weight: 2 },
+              { name: 'name', weight: 2 },
+              { name: 'name_eng', weight: 1.5 },
+            ],
+            threshold: 0.5,
+            ignoreLocation: true,
+            shouldSort: true,
+            includeScore: true,
+          });
+          const bSeen = new Set<string>();
+          const bResults: PosInventoryItem[] = [];
+          for (const v of buildVariants(nameQ)) {
+            for (const r of bFuse.search(v, { limit: 30 })) {
+              if (!bSeen.has(r.item.id)) {
+                bSeen.add(r.item.id);
+                bResults.push(r.item);
+              }
+            }
+          }
+          pool = bResults.length > 0 ? bResults : pool;
+        }
+      } else if (nameQ) {
+        const seen = new Set<string>();
+        for (const v of buildVariants(nameQ)) {
+          for (const r of fuse.search(v, { limit: 30 })) {
+            if (!seen.has(r.item.id)) {
+              seen.add(r.item.id);
+              pool.push(r.item);
+            }
+          }
+        }
+      } else {
+        pool = inventory;
+      }
+
+      const scored = pool
+        .map((item) => ({ item, bonus: scoreCandidate(item, parsed) }))
+        .sort((a, b) => b.bonus - a.bonus)
+        .map((s) => s.item);
+      if (scored.length > 0) return scored;
+    }
+
+    const words = q.split(/\s+/).filter((w) => w.length >= 2);
+    const marathiQ = translateHinglishToMarathi(raw);
+    const normQ = normalizeForSearch(q);
+    const variants = new Set<string>([raw]);
+    if (marathiQ && marathiQ !== raw) variants.add(marathiQ);
+    if (normQ && normQ !== q) variants.add(normQ);
+    for (const w of words) {
+      const d = HINGLISH_TO_MARATHI[w];
+      if (d) {
+        variants.add(d);
+        variants.add(q.replace(w, d));
+      }
+      const nw = normalizeForSearch(w);
+      if (nw && nw !== w) variants.add(nw);
+      const mw = translateHinglishToMarathi(w);
+      if (mw && mw !== w) variants.add(mw);
+    }
+    const seen = new Set<string>();
+    const merged: PosInventoryItem[] = [];
+    for (const v of variants) {
+      for (const r of fuse.search(v, { limit: 30 })) {
+        if (!seen.has(r.item.id)) {
+          seen.add(r.item.id);
+          merged.push(r.item);
+        }
+      }
+      if (merged.length >= 45) break;
+    }
+    return merged;
+  }, [searchQuery, inventory, fuse, brandIndex, cartById, favoriteIds]);
+
+  const displayedProducts = useMemo(
+    () => filteredProducts.slice(0, visibleLimit),
+    [filteredProducts, visibleLimit],
+  );
+
+  const totals = useMemo(() => {
+    let totalUnits = 0;
+    let totalAmount = 0;
+
+    for (const line of cart) {
+      if (line.qty <= 0) continue;
+      totalUnits += line.qty;
+      totalAmount += line.total;
+    }
+
+    return {
+      lineCount: cart.length,
+      itemCountDisplay: Number(totalUnits.toFixed(2)),
+      total: Number(totalAmount.toFixed(2)),
+    };
+  }, [cart]);
+
+  const getCardState = (item: PosInventoryItem) => {
+    const entry = cartById.get(item.id);
+    const draft = cardDrafts[item.id];
+    const baseName = formatDisplayName(item.name_marathi || item.name_eng || item.name) || item.name;
+    const name = entry?.name ?? draft?.name ?? baseName;
+    const unit = entry?.cartUnit ?? draft?.unit ?? (item.unit || 'pcs');
+    const effRate = entry
+      ? Number((entry.rate * (entry.multiplier || 1)).toFixed(2))
+      : (draft?.effRate ?? (item.price || 0));
+    const qty = entry ? entry.qty : 0;
+    const total = entry ? entry.total : 0;
+    const image = draft?.image ?? item.image;
+    return { entry, name, unit, effRate, qty, total, image };
+  };
+
+  const upsertCartLine = (
+    item: PosInventoryItem,
+    nextQty: number,
+    nextName: string,
+    nextUnit: string,
+    nextEffRate: number,
+    explicitTotal?: number,
+  ) => {
+    if (nextQty <= 0) {
+      setCart((prev) => prev.filter((c) => c.id !== item.id));
+      return;
+    }
+    const { multiplier } = rateAndMultForUnit(item, nextUnit);
+    const baseRate = multiplier > 0 ? nextEffRate / multiplier : nextEffRate;
+    const nextTotal = explicitTotal !== undefined
+      ? Number(explicitTotal.toFixed(2))
+      : Number((nextQty * nextEffRate).toFixed(2));
+
+    setCart((prev) => {
+      const idx = prev.findIndex((c) => c.id === item.id);
+      const nextLine: CartItem = {
+        id: item.id,
+        name: nextName,
+        name_marathi: item.name_marathi,
+        unit: item.unit || 'pcs',
+        qty: nextQty,
+        rate: baseRate,
+        purchase_price: item.purchase_price || 0,
+        total: nextTotal,
+        cartUnit: nextUnit,
+        multiplier,
+      };
+      if (idx === -1) return [...prev, nextLine];
+      return prev.map((c, i) => (i === idx ? nextLine : c));
+    });
+  };
+
+  const clearQtyDraftAndError = (id: string) => {
+    setQtyTextDrafts((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    setQtyErrorIds((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+  };
+
+  const updateCartQty = (item: PosInventoryItem, delta: number, keepZero = false) => {
+    clearQtyDraftAndError(item.id);
+    const state = getCardState(item);
+    const nextQty = Math.max(0, Number((state.qty + delta).toFixed(2)));
+    if (keepZero && nextQty === 0) {
+      setCart((prev) =>
+        prev.map((c) => (c.id === item.id ? { ...c, qty: 0, total: 0 } : c)),
+      );
+      return;
+    }
+    upsertCartLine(item, nextQty, state.name, state.unit, state.effRate);
+  };
+
+  const handleCardPhotoChange = async (item: PosInventoryItem, file: File | undefined) => {
+    if (!file) return;
+    try {
+      const thumb = await imageFileToThumbnail(file);
+      setCardDrafts((prev) => ({
+        ...prev,
+        [item.id]: { ...prev[item.id], image: thumb },
+      }));
+      setBrokenImages((prev) => ({ ...prev, [item.id]: false }));
+      onUpdateItemImage?.(item, thumb);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Could not load image.');
+    }
+  };
+
+  const handleCardNameChange = (item: PosInventoryItem, nextName: string) => {
+    setCardDrafts((prev) => ({
+      ...prev,
+      [item.id]: { ...prev[item.id], name: nextName },
+    }));
+    setCart((prev) =>
+      prev.map((c) => (c.id === item.id ? { ...c, name: nextName } : c)),
+    );
+  };
+
+  const handleCardQtyInput = (item: PosInventoryItem, raw: string) => {
+    if (raw !== '' && !/^\d*\.?\d*$/.test(raw)) return;
+    setQtyTextDrafts((prev) => ({ ...prev, [item.id]: raw }));
+    if (raw === '' || raw.endsWith('.')) return;
+    const nextQty = Number(raw);
+    if (!Number.isFinite(nextQty)) return;
+    if (nextQty > 0) {
+      setQtyErrorIds((prev) => {
+        if (!prev.has(item.id)) return prev;
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
+      const state = getCardState(item);
+      upsertCartLine(item, nextQty, state.name, state.unit, state.effRate);
+    } else if (cartById.has(item.id)) {
+      setCart((prev) =>
+        prev.map((c) => (c.id === item.id ? { ...c, qty: 0, total: 0 } : c)),
+      );
+    }
+  };
+
+  const handleCardQtyBlur = (item: PosInventoryItem) => {
+    const raw = qtyTextDrafts[item.id];
+    if (raw !== undefined) {
+      const n = Number(raw);
+      if (raw === '' || !Number.isFinite(n) || n <= 0) {
+        setCart((prev) => prev.filter((c) => c.id !== item.id));
+      }
+      setQtyTextDrafts((prev) => {
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      });
+    }
+  };
+
+  const handleCheckoutQtyInput = (id: string, raw: string) => {
+    if (raw !== '' && !/^\d*\.?\d*$/.test(raw)) return;
+    setQtyTextDrafts((prev) => ({ ...prev, [id]: raw }));
+    const parsed = raw === '' || raw === '.' ? 0 : Number(raw);
+    if (!Number.isFinite(parsed)) return;
+    const safeQty = Math.max(0, parsed);
+    if (safeQty > 0) {
+      setQtyErrorIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    }
+    setCart((prev) =>
+      prev.map((c) =>
+        c.id === id
+          ? { ...c, qty: safeQty, total: Number((safeQty * c.rate * (c.multiplier || 1)).toFixed(2)) }
+          : c,
+      ),
+    );
+  };
+
+  const handleCheckoutQtyBlur = (id: string) => {
+    setQtyTextDrafts((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  };
+
+  const handleCardUnitChange = (item: PosInventoryItem, nextUnit: string) => {
+    const state = getCardState(item);
+    const { rate, multiplier } = rateAndMultForUnit(item, nextUnit);
+    const nextEffRate = Number((rate * multiplier).toFixed(2));
+    setCardDrafts((prev) => ({
+      ...prev,
+      [item.id]: { ...prev[item.id], unit: nextUnit, effRate: nextEffRate },
+    }));
+    if (state.qty > 0) {
+      upsertCartLine(item, state.qty, state.name, nextUnit, nextEffRate);
+    }
+  };
+
+  const handleCardRateChange = (item: PosInventoryItem, raw: string) => {
+    const state = getCardState(item);
+    const nextEffRate = Math.max(0, Number(raw) || 0);
+    setCardDrafts((prev) => ({
+      ...prev,
+      [item.id]: { ...prev[item.id], effRate: nextEffRate },
+    }));
+    if (state.qty > 0) {
+      upsertCartLine(item, state.qty, state.name, state.unit, nextEffRate);
+    }
+  };
+
+  const handleCardTotalChange = (item: PosInventoryItem, raw: string) => {
+    const state = getCardState(item);
+    const nextTotal = Math.max(0, Number(raw) || 0);
+    if (state.qty > 0) {
+      const nextEffRate = Number((nextTotal / state.qty).toFixed(2));
+      setCardDrafts((prev) => ({
+        ...prev,
+        [item.id]: { ...prev[item.id], effRate: nextEffRate },
+      }));
+      upsertCartLine(item, state.qty, state.name, state.unit, nextEffRate, nextTotal);
+      return;
+    }
+    if (nextTotal > 0) {
+      if (state.effRate > 0) {
+        const calcQty = Number((nextTotal / state.effRate).toFixed(3));
+        upsertCartLine(item, calcQty, state.name, state.unit, state.effRate, nextTotal);
+      } else {
+        setCardDrafts((prev) => ({
+          ...prev,
+          [item.id]: { ...prev[item.id], effRate: nextTotal },
+        }));
+        upsertCartLine(item, 1, state.name, state.unit, nextTotal, nextTotal);
+      }
+    }
+  };
+
+  const setCartLineField = (
+    id: string,
+    field: 'name' | 'rate' | 'qty' | 'unit' | 'total',
+    value: string,
+  ) => {
+    const item = inventoryMap.get(id);
+    if (field === 'name') {
+      setCardDrafts((prev) => ({
+        ...prev,
+        [id]: { ...prev[id], name: value },
+      }));
+      setCart((prev) => prev.map((c) => (c.id === id ? { ...c, name: value } : c)));
+      return;
+    }
+
+    setCart((prev) => {
+      const idx = prev.findIndex((c) => c.id === id);
+      if (idx === -1) return prev;
+      const line = prev[idx];
+
+      if (field === 'rate') {
+        const nextEffRate = Math.max(0, Number(value) || 0);
+        const mult = line.multiplier || 1;
+        const nextBaseRate = mult > 0 ? nextEffRate / mult : nextEffRate;
+        setCardDrafts((d) => ({ ...d, [id]: { ...d[id], effRate: nextEffRate } }));
+        const nextLine: CartItem = {
+          ...line,
+          rate: nextBaseRate,
+          total: Number((line.qty * nextEffRate).toFixed(2)),
+        };
+        return prev.map((c, i) => (i === idx ? nextLine : c));
+      }
+
+      if (field === 'total') {
+        const nextTotal = Math.max(0, Number(value) || 0);
+        if (line.qty <= 0) return prev;
+        const nextEffRate = Number((nextTotal / line.qty).toFixed(2));
+        const mult = line.multiplier || 1;
+        const nextBaseRate = mult > 0 ? nextEffRate / mult : nextEffRate;
+        setCardDrafts((d) => ({ ...d, [id]: { ...d[id], effRate: nextEffRate } }));
+        const nextLine: CartItem = {
+          ...line,
+          rate: nextBaseRate,
+          total: Number(nextTotal.toFixed(2)),
+        };
+        return prev.map((c, i) => (i === idx ? nextLine : c));
+      }
+
+      if (field === 'qty') {
+        const nextQty = Math.max(0, Number(value) || 0);
+        if (nextQty === 0) {
+          return prev.filter((_, i) => i !== idx);
+        }
+        const mult = line.multiplier || 1;
+        const nextLine: CartItem = {
+          ...line,
+          qty: nextQty,
+          total: Number((nextQty * line.rate * mult).toFixed(2)),
+        };
+        return prev.map((c, i) => (i === idx ? nextLine : c));
+      }
+
+      // field === 'unit'
+      const nextUnit = value;
+      const { rate, multiplier } = item
+        ? rateAndMultForUnit(item, nextUnit)
+        : { rate: line.rate, multiplier: 1 };
+      const nextEffRate = Number((rate * multiplier).toFixed(2));
+      setCardDrafts((d) => ({ ...d, [id]: { ...d[id], unit: nextUnit, effRate: nextEffRate } }));
+      const nextLine: CartItem = {
+        ...line,
+        cartUnit: nextUnit,
+        rate,
+        multiplier,
+        total: Number((line.qty * rate * multiplier).toFixed(2)),
+      };
+      return prev.map((c, i) => (i === idx ? nextLine : c));
+    });
+  };
+
+  const handleHoldBill = async (nowMs: number) => {
+    if (cart.length === 0) return;
+    const entry: HeldPosBill = {
+      id: String(nowMs),
+      cart,
+      customerName,
+      customerPhone,
+      heldAt: nowMs,
+    };
+    const updated = [...heldBills, entry];
+    setHeldBills(updated);
+    await localforage.setItem('pos_held_bills', updated);
+    setCart([]);
+    setCustomerName('');
+    setCustomerPhone('');
+    setCheckoutOpen(false);
+  };
+
+  const handleResumeBill = async (id: string, nowMs: number) => {
+    const held = heldBills.find((h) => h.id === id);
+    if (!held) return;
+    let updated = heldBills.filter((h) => h.id !== id);
+    if (cart.length > 0) {
+      updated = [
+        ...updated,
+        {
+          id: String(nowMs),
+          cart,
+          customerName,
+          customerPhone,
+          heldAt: nowMs,
+        },
+      ];
+    }
+    setHeldBills(updated);
+    await localforage.setItem('pos_held_bills', updated);
+    setCart(held.cart);
+    setCustomerName(held.customerName);
+    setCustomerPhone(held.customerPhone);
+    setHeldModalOpen(false);
+    setSubTab('billing');
+  };
+
+  const handleDiscardHeldBill = async (id: string) => {
+    const updated = heldBills.filter((h) => h.id !== id);
+    setHeldBills(updated);
+    await localforage.setItem('pos_held_bills', updated);
+  };
+
+  const handleCheckoutAndPrint = async () => {
+    if (cart.length === 0 || checkingOut) return;
+    const invalidIds = cart.filter((c) => !Number.isFinite(c.qty) || c.qty <= 0).map((c) => c.id);
+    if (invalidIds.length > 0) {
+      setQtyErrorIds(new Set(invalidIds));
+      return;
+    }
+    setQtyErrorIds(new Set());
+    setCheckingOut(true);
+    try {
+      const receipt = await onCheckoutBill(cart, totals.total, customerName, customerPhone);
+      if (btConnected) {
+        onPrintBt(receipt);
+      }
+      setReceiptPreview(receipt);
+      setCart([]);
+      setCustomerName('');
+      setCustomerPhone('');
+      setQtyTextDrafts({});
+      setCheckoutOpen(false);
+      refreshTodayStats();
+    } catch (err) {
+      console.error(err);
+      alert('Checkout failed. Please try again.');
+    } finally {
+      setCheckingOut(false);
+    }
+  };
+
+  const receiptQrUrl = useMemo(() => {
+    if (!receiptPreview || !brand.upiId) return '';
+    return qrDataUrl(
+      upiPayLink(brand.upiId, brand.name, receiptPreview.total, `Bill ${receiptPreview.receipt_no}`),
+      180,
+    );
+  }, [receiptPreview, brand.upiId, brand.name]);
+
+  const renderThumb = (item: PosInventoryItem, imageOverride?: string) => {
+    const names = itemNameFields(item);
+    const src = imageOverride ?? item.image;
+    const hasImg = !!src && !brokenImages[item.id];
+    if (hasImg) {
+      return (
+        <img
+          src={src}
+          alt={names.marathi || names.eng || item.name}
+          className="pos-card-img"
+          loading="lazy"
+          decoding="async"
+          onError={() => setBrokenImages((prev) => ({ ...prev, [item.id]: true }))}
+        />
+      );
+    }
+    return <span className="pos-card-ph">{placeholderText(names.eng, names.marathi)}</span>;
+  };
+
+  return (
+    <div className={`pos-shell${mobileFrame ? ' pos-mobile-frame' : ''}`}>
+      {/* Blue Top Header with Search, Barcode & Profile */}
+      <header className="pos-header">
+        <div className="pos-header-top">
+          <div className="pos-brand-col">
+            <div className="pos-brand-row">
+              <span className="pos-brand-title">{brand.name}</span>
+            </div>
+            <span className="pos-brand-sub">
+              {brand.tagline || brand.address || `${user?.name || 'Cashier'} • Counter POS`}
+            </span>
+          </div>
+
+          <div className="pos-header-actions">
+            <button
+              type="button"
+              className="pos-hdr-icon-btn hold"
+              disabled={cart.length === 0}
+              title="Hold current bill"
+              aria-label="Hold current bill"
+              onClick={() => void handleHoldBill(Date.now())}
+            >
+              <IconPause size={15} />
+            </button>
+
+            {heldBills.length > 0 && (
+              <button
+                type="button"
+                className="pos-hdr-icon-btn resume"
+                title={`Resume held bill (${heldBills.length})`}
+                aria-label={`Resume held bill (${heldBills.length})`}
+                onClick={() => {
+                  setHeldModalNow(Date.now());
+                  setHeldModalOpen(true);
+                }}
+              >
+                <IconPlay size={14} />
+                <span className="pos-hdr-icon-badge">{heldBills.length}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              className={`pos-hdr-icon-btn cust${customerName || customerPhone ? ' active' : ''}`}
+              title={
+                customerName.trim()
+                  ? customerName.trim()
+                  : customerPhone.trim()
+                    ? customerPhone.trim()
+                    : 'Customer details'
+              }
+              aria-label="Customer details"
+              onClick={() => setCustomerModalOpen(true)}
+            >
+              <IconUsers size={15} />
+            </button>
+
+            <div className="pos-wallet-pill" title="Today's Sales Collection">
+              <span className="pos-wallet-icon" aria-hidden="true">
+                <IconWallet size={14} />
+              </span>
+              <span>₹{Math.round(salesStats.todayTotal).toLocaleString('en-IN')}</span>
+            </div>
+
+            <button
+              type="button"
+              className="pos-profile-btn"
+              aria-label="View cashier profile"
+              onClick={openProfilePanel}
+            >
+              <IconUser size={17} />
+            </button>
+          </div>
+        </div>
+
+        {/* Search & Barcode Bar */}
+        <div className="pos-search-wrap">
+          <div className="pos-search-box">
+            <label className="pos-search-field">
+              <span className="pos-search-icon" aria-hidden="true">
+                <IconSearch size={17} />
+              </span>
+              <input
+                type="text"
+                inputMode="search"
+                className="pos-search-input"
+                placeholder={
+                  subTab === 'receipts'
+                    ? 'Search bill #, customer name or phone...'
+                    : subTab === 'customers'
+                      ? 'Search customer name or phone...'
+                      : 'Search item, brand, SKU or barcode...'
+                }
+                value={searchQuery}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val.endsWith(' ')) {
+                    setSearchQuery(translateHinglishToMarathi(val.trim()) + ' ');
+                  } else {
+                    setSearchQuery(val);
+                  }
+                  setVisibleLimit(PAGE_SIZE);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key !== 'Enter' || subTab !== 'billing') return;
+                  const q = searchQuery.trim().toLowerCase();
+                  if (!q) return;
+                  const exactMatch = inventory.find(
+                    (it) =>
+                      it.id.trim().toLowerCase() === q ||
+                      (it.barcode && it.barcode.trim().toLowerCase() === q),
+                  );
+                  if (exactMatch) {
+                    e.preventDefault();
+                    updateCartQty(exactMatch, 1);
+                    setSearchQuery('');
+                    setVisibleLimit(PAGE_SIZE);
+                  }
+                }}
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  className="pos-search-clear"
+                  aria-label="Clear search"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setVisibleLimit(PAGE_SIZE);
+                  }}
+                >
+                  <IconX size={14} />
+                </button>
+              )}
+            </label>
+            {(subTab === 'billing' || subTab === 'inventory') && (
+              <button
+                type="button"
+                className="pos-scan-btn"
+                aria-label="Scan barcode"
+                onClick={subTab === 'inventory' ? onScanInventoryBarcode : onScanBarcode}
+              >
+                <IconScanBarcode size={19} />
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {toastMessage && <div className="pos-toast">{toastMessage}</div>}
+
+      {/* Main Content */}
+      <main className="pos-main">
+        {subTab === 'billing' && (
+          <>
+            <div className="pos-catalog-header">
+              <h1 className="pos-catalog-title">Store Catalog</h1>
+              <span className="pos-sku-pill">{filteredProducts.length} SKUs</span>
+            </div>
+
+        {displayedProducts.length === 0 ? (
+          <div className="pos-empty-state">
+            <div>
+              {searchQuery.trim()
+                ? `No products matching "${searchQuery.trim()}"`
+                : 'No products in inventory yet.'}
+            </div>
+            {searchQuery.trim() && (
+              <button
+                type="button"
+                className="pos-btn-primary-green"
+                onClick={() =>
+                  onOpenQuickAdd({
+                    name: searchQuery.trim(),
+                    price: '',
+                    unit: 'pcs',
+                  })
+                }
+              >
+                ➕ Add "{searchQuery.trim()}" as new item
+              </button>
+            )}
+          </div>
+        ) : (
+          <>
+            <div className="pos-grid">
+              {displayedProducts.map((item) => {
+                const { name, unit, effRate, qty, total, image } = getCardState(item);
+                const hasImg = !!image && !brokenImages[item.id];
+                const unitOptions = unitChoicesForItem(item, unit);
+
+                return (
+                  <article key={item.id} className={`pos-card${qty > 0 ? ' in-cart' : ''}`}>
+                    {/* 1. PHOTO (editable via click/tap) */}
+                    <label
+                      className={`pos-card-media ${hasImg ? '' : `ph-${cardTint(item.id)}`}`}
+                      title="Tap to change photo"
+                    >
+                      {renderThumb(item, image)}
+                      <span className="pos-photo-badge" aria-hidden="true">
+                        <IconCamera size={13} />
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="pos-photo-input"
+                        onChange={(e) => {
+                          void handleCardPhotoChange(item, e.target.files?.[0]);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+
+                    {/* 2. NAME (editable) */}
+                    <input
+                      type="text"
+                      className="pos-card-name-input"
+                      value={name}
+                      aria-label={`Item name for ${item.id}`}
+                      onChange={(e) => handleCardNameChange(item, e.target.value)}
+                    />
+
+                    {/* 3. 2x2 Editable Controls: [- qty +] [UNIT] / [RATE] [TOTAL] */}
+                    <div className="pos-card-grid2">
+                      <div className="pos-cell-stepper">
+                        <button
+                          type="button"
+                          className="pos-cell-step-btn"
+                          aria-label={`Decrease ${name}`}
+                          onClick={() => updateCartQty(item, -1)}
+                        >
+                          −
+                        </button>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          className="pos-cell-qty-input"
+                          value={qtyTextDrafts[item.id] ?? String(qty)}
+                          aria-label={`Quantity for ${name}`}
+                          onFocus={(e) => e.target.select()}
+                          onChange={(e) => handleCardQtyInput(item, e.target.value)}
+                          onBlur={() => handleCardQtyBlur(item)}
+                        />
+                        <button
+                          type="button"
+                          className="pos-cell-step-btn"
+                          aria-label={`Increase ${name}`}
+                          onClick={() => updateCartQty(item, 1)}
+                        >
+                          +
+                        </button>
+                      </div>
+
+                      <select
+                        className="pos-cell-unit-select"
+                        value={unit}
+                        aria-label={`Unit for ${name}`}
+                        onChange={(e) => handleCardUnitChange(item, e.target.value)}
+                      >
+                        {unitOptions.map((u) => (
+                          <option key={u} value={u}>
+                            {u}
+                          </option>
+                        ))}
+                      </select>
+
+                      <label className="pos-cell-box">
+                        <span className="pos-cell-label">RATE</span>
+                        <div className="pos-cell-num-row">
+                          <span className="pos-cell-rupee">₹</span>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            className="pos-cell-num-input"
+                            value={effRate}
+                            aria-label={`Rate for ${name}`}
+                            onFocus={(e) => e.target.select()}
+                            onChange={(e) => handleCardRateChange(item, e.target.value)}
+                          />
+                        </div>
+                      </label>
+
+                      <label className="pos-cell-box total">
+                        <span className="pos-cell-label">TOTAL</span>
+                        <div className="pos-cell-num-row">
+                          <span className="pos-cell-rupee">₹</span>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            className="pos-cell-num-input"
+                            value={Number(total.toFixed(2))}
+                            aria-label={`Total for ${name}`}
+                            onFocus={(e) => e.target.select()}
+                            onChange={(e) => handleCardTotalChange(item, e.target.value)}
+                          />
+                        </div>
+                      </label>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+
+            {filteredProducts.length > visibleLimit && (
+              <div className="pos-load-more-wrap">
+                <button
+                  type="button"
+                  className="pos-load-more-btn"
+                  onClick={() => setVisibleLimit((n) => n + PAGE_SIZE)}
+                >
+                  Show more ({filteredProducts.length - visibleLimit} remaining)
+                </button>
+              </div>
+            )}
+          </>
+        )}
+          </>
+        )}
+
+        {subTab === 'inventory' && (
+          <PosInventoryView
+            items={filteredProducts}
+            totalCount={inventory.length}
+            favoriteIds={favoriteIds}
+            uploadStatus={uploadStatus}
+            xlsxFileName={xlsxFileName}
+            onAddNew={onAddInventoryItem}
+            onEditItem={onEditInventoryItem}
+            onToggleFavorite={onToggleFavorite}
+            onDeleteItem={onDeleteInventoryItem}
+            onImportExcel={onImportExcel}
+            onExportExcel={onExportExcel}
+          />
+        )}
+
+        {subTab === 'receipts' && (
+          <PosReceiptsView
+            sales={allSales}
+            searchQuery={searchQuery}
+            brand={brand}
+            onShareWhatsApp={onShareWhatsApp}
+            onPrintReceipt={onPrintBt}
+            onLoadToCart={(receipt) => {
+              setCart(receipt.items.map((i) => ({ ...i })));
+              setCustomerName(receipt.customerName || '');
+              setCustomerPhone(receipt.customerPhone || '');
+              setSubTab('billing');
+              setCheckoutOpen(true);
+            }}
+          />
+        )}
+
+        {subTab === 'customers' && (
+          <PosCustomersView
+            sales={allSales}
+            searchQuery={searchQuery}
+            onLoadToCart={(receipt) => {
+              setCart(receipt.items.map((i) => ({ ...i })));
+              setCustomerName(receipt.customerName || '');
+              setCustomerPhone(receipt.customerPhone || '');
+              setSubTab('billing');
+              setCheckoutOpen(true);
+            }}
+          />
+        )}
+      </main>
+
+      {/* Compact Floating Green "View cart" Pill */}
+      {subTab === 'billing' && cart.length > 0 && !checkoutOpen && (
+        <button
+          type="button"
+          className="pos-view-cart-pill"
+          onClick={() => setCheckoutOpen(true)}
+        >
+          <div className="pos-pill-thumbs">
+            {cart.slice(0, 2).map((c) => {
+              const inv = inventoryMap.get(c.id);
+              const imgSrc = cardDrafts[c.id]?.image ?? inv?.image;
+              const hasImg = !!imgSrc && !brokenImages[c.id];
+              const names = inv ? itemNameFields(inv) : { eng: c.name, marathi: c.name };
+              return (
+                <div key={c.id} className="pos-pill-thumb">
+                  {hasImg ? (
+                    <img src={imgSrc} alt="" />
+                  ) : (
+                    <span>{placeholderText(names.eng, names.marathi)}</span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <div className="pos-pill-text">
+            <span className="pos-pill-title">View cart</span>
+            <span className="pos-pill-sub">
+              {cart.length} {cart.length === 1 ? 'item' : 'items'}
+            </span>
+          </div>
+          <div className="pos-pill-arrow" aria-hidden="true">
+            <IconChevronRight size={17} />
+          </div>
+        </button>
+      )}
+
+      {/* Floating White Bottom Tab Bar: Billing (Home), Inventory, Receipts, Customers */}
+      <nav aria-label="POS Navigation" className="pos-bottom-nav">
+        <button
+          type="button"
+          className={`pos-nav-item ${subTab === 'billing' ? 'active' : ''}`}
+          onClick={() => {
+            setSubTab('billing');
+            setCheckoutOpen(false);
+          }}
+        >
+          <IconBilling size={20} />
+          <span>Billing</span>
+        </button>
+
+        <button
+          type="button"
+          className={`pos-nav-item ${subTab === 'inventory' ? 'active' : ''}`}
+          onClick={() => {
+            setCheckoutOpen(false);
+            setSubTab('inventory');
+          }}
+        >
+          <IconPackage size={20} />
+          <span>Inventory</span>
+        </button>
+
+        <button
+          type="button"
+          className={`pos-nav-item ${subTab === 'receipts' ? 'active' : ''}`}
+          onClick={() => {
+            refreshTodayStats();
+            setCheckoutOpen(false);
+            setSubTab('receipts');
+          }}
+        >
+          <IconReceipt size={20} />
+          <span>Receipts</span>
+        </button>
+
+        <button
+          type="button"
+          className={`pos-nav-item ${subTab === 'customers' ? 'active' : ''}`}
+          onClick={() => {
+            refreshTodayStats();
+            setCheckoutOpen(false);
+            setSubTab('customers');
+          }}
+        >
+          <IconUsers size={20} />
+          <span>Customers</span>
+        </button>
+      </nav>
+
+      {/* Checkout Sheet / View */}
+      {checkoutOpen && (
+        <div className="pos-checkout-overlay">
+          <header className="pos-checkout-header">
+            <div className="pos-checkout-header-left">
+              <button
+                type="button"
+                className="pos-icon-circle-btn"
+                aria-label="Back to catalog"
+                onClick={() => setCheckoutOpen(false)}
+              >
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="m12 19-7-7 7-7" />
+                  <path d="M19 12H5" />
+                </svg>
+              </button>
+              <h2 className="pos-checkout-title">Checkout</h2>
+            </div>
+
+            {cart.length > 0 && (
+              <button
+                type="button"
+                className="pos-clear-cart-btn"
+                onClick={() => {
+                  setCart([]);
+                  setQtyTextDrafts({});
+                  setQtyErrorIds(new Set());
+                  setCheckoutOpen(false);
+                }}
+              >
+                Clear Cart
+              </button>
+            )}
+          </header>
+
+          <div className="pos-checkout-body">
+            <div className="pos-checkout-section-title">
+              <span>Items</span>
+              <span className="pos-ck-item-count">{totals.lineCount} item{totals.lineCount === 1 ? '' : 's'}</span>
+            </div>
+
+            {cart.length === 0 ? (
+              <div className="pos-ck-card" style={{ textAlign: 'center', padding: '24px 12px', color: '#434655', fontSize: 14 }}>
+                Your bill cart is empty.
+              </div>
+            ) : (
+              <div className="pos-ck-list">
+                {cart.map((entry, idx) => {
+                  const item = inventoryMap.get(entry.id);
+                  const effRate = Number((entry.rate * (entry.multiplier || 1)).toFixed(2));
+                  const activeUnit = entry.cartUnit || entry.unit;
+                  const unitOptions = item
+                    ? unitChoicesForItem(item, activeUnit)
+                    : [activeUnit, ...STANDARD_UNITS.filter((u) => !sameUnit(u, activeUnit))];
+                  const imgSrc = cardDrafts[entry.id]?.image ?? item?.image;
+                  const hasImg = !!imgSrc && !brokenImages[entry.id];
+                  const names = item
+                    ? itemNameFields(item)
+                    : { eng: entry.name, marathi: entry.name };
+
+                  return (
+                    <div key={entry.id} className="pos-ck-card">
+                      {/* Header: Photo (#idx) + Full-width Editable Name + Remove */}
+                      <div className="pos-ck-top-row">
+                        <label
+                          className="pos-ck-thumb"
+                          title="Tap to change photo"
+                        >
+                          <span className="pos-ck-idx-badge">{idx + 1}</span>
+                          {hasImg ? (
+                            <img
+                              src={imgSrc}
+                              alt={entry.name}
+                              onError={() => setBrokenImages((prev) => ({ ...prev, [entry.id]: true }))}
+                            />
+                          ) : (
+                            <span>{placeholderText(names.eng, names.marathi)}</span>
+                          )}
+                          {item && (
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="pos-photo-input"
+                              onChange={(e) => {
+                                void handleCardPhotoChange(item, e.target.files?.[0]);
+                                e.target.value = '';
+                              }}
+                            />
+                          )}
+                        </label>
+
+                        <input
+                          type="text"
+                          className="pos-ck-name-input"
+                          value={entry.name}
+                          aria-label={`Item ${idx + 1} name`}
+                          onChange={(e) => setCartLineField(entry.id, 'name', e.target.value)}
+                        />
+
+                        <button
+                          type="button"
+                          className="pos-ck-remove-btn"
+                          aria-label={`Remove ${entry.name}`}
+                          onClick={() => {
+                            clearQtyDraftAndError(entry.id);
+                            setCart((prev) => prev.filter((c) => c.id !== entry.id));
+                          }}
+                        >
+                          ✕
+                        </button>
+                      </div>
+
+                      {/* 2x2 Spacious Editable Grid: [- qty +] [UNIT] / [RATE] [TOTAL] */}
+                      <div className="pos-ck-controls-grid">
+                        <div className={`pos-ck-qty-stepper${qtyErrorIds.has(entry.id) ? ' error' : ''}`}>
+                          <button
+                            type="button"
+                            className="pos-ck-step-btn"
+                            aria-label={`Decrease ${entry.name}`}
+                            onClick={() => {
+                              if (item) updateCartQty(item, -1, true);
+                              else {
+                                clearQtyDraftAndError(entry.id);
+                                setCartLineField(entry.id, 'qty', String(Math.max(0, entry.qty - 1)));
+                              }
+                            }}
+                          >
+                            −
+                          </button>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            className="pos-ck-qty-input"
+                            value={qtyTextDrafts[entry.id] ?? String(entry.qty)}
+                            aria-label={`Quantity for ${entry.name}`}
+                            onFocus={(e) => e.target.select()}
+                            onChange={(e) => handleCheckoutQtyInput(entry.id, e.target.value)}
+                            onBlur={() => handleCheckoutQtyBlur(entry.id)}
+                          />
+                          <button
+                            type="button"
+                            className="pos-ck-step-btn"
+                            aria-label={`Increase ${entry.name}`}
+                            onClick={() => {
+                              if (item) updateCartQty(item, 1, true);
+                              else {
+                                clearQtyDraftAndError(entry.id);
+                                setCartLineField(entry.id, 'qty', String(entry.qty + 1));
+                              }
+                            }}
+                          >
+                            +
+                          </button>
+                        </div>
+
+                        <label className="pos-ck-unit-box">
+                          <span className="pos-ck-num-cap">UNIT</span>
+                          <select
+                            className="pos-ck-unit-select"
+                            value={activeUnit}
+                            aria-label={`Unit for ${entry.name}`}
+                            onChange={(e) => setCartLineField(entry.id, 'unit', e.target.value)}
+                          >
+                            {unitOptions.map((u) => (
+                              <option key={u} value={u}>
+                                {u}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+
+                        <label className="pos-ck-num-box">
+                          <span className="pos-ck-num-cap">RATE</span>
+                          <div className="pos-ck-num-row">
+                            <span className="pos-cell-rupee">₹</span>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              className="pos-ck-num-input"
+                              value={effRate}
+                              aria-label={`Rate for ${entry.name}`}
+                              onFocus={(e) => e.target.select()}
+                              onChange={(e) => setCartLineField(entry.id, 'rate', e.target.value)}
+                            />
+                          </div>
+                        </label>
+
+                        <label className="pos-ck-num-box total">
+                          <span className="pos-ck-num-cap">TOTAL</span>
+                          <div className="pos-ck-num-row">
+                            <span className="pos-cell-rupee">₹</span>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              className="pos-ck-num-input"
+                              value={Number(entry.total.toFixed(2))}
+                              aria-label={`Total for ${entry.name}`}
+                              onFocus={(e) => e.target.select()}
+                              onChange={(e) => setCartLineField(entry.id, 'total', e.target.value)}
+                            />
+                          </div>
+                        </label>
+                      </div>
+                      {qtyErrorIds.has(entry.id) && (
+                        <div className="pos-ck-qty-err-msg">Enter a valid quantity (&gt; 0)</div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+          </div>
+
+          {/* Sticky Bottom Checkout Summary + PRINT */}
+          <footer className="pos-ck-sticky-footer">
+            {qtyErrorIds.size > 0 && (
+              <div className="pos-ck-footer-err">
+                Enter proper quantity (&gt; 0) for highlighted item{qtyErrorIds.size > 1 ? 's' : ''} before printing
+              </div>
+            )}
+            <div className="pos-ck-footer-top">
+              <span className="pos-ck-item-count">
+                Item Count: {totals.lineCount} ({totals.itemCountDisplay})
+              </span>
+              <div className="pos-ck-grand-wrap">
+                <span className="pos-ck-grand-label">GRAND TOTAL:</span>
+                <span className="pos-ck-grand-val">₹{formatMoney(totals.total)}</span>
+              </div>
+            </div>
+
+            <div className="pos-ck-actions-row">
+              <button
+                type="button"
+                className="pos-ck-print-btn"
+                disabled={cart.length === 0 || checkingOut}
+                onClick={() => void handleCheckoutAndPrint()}
+              >
+                {checkingOut ? 'SAVING...' : 'PRINT'}
+              </button>
+            </div>
+          </footer>
+        </div>
+      )}
+
+      {/* Blinkit-Style Profile Page */}
+      {profileOpen && (
+        <div className="pos-profile-overlay">
+          <div className="pos-prof-hero">
+            <div className="pos-prof-topbar">
+              <div className="pos-prof-back-wrap">
+                <button
+                  type="button"
+                  className="pos-prof-back-btn"
+                  aria-label="Back from profile"
+                  onClick={() => setProfileOpen(false)}
+                >
+                  <IconArrowLeft size={18} />
+                </button>
+                <span className="pos-prof-back-label">Profile</span>
+              </div>
+            </div>
+
+            <label className="pos-prof-logo-circle editable" title="Tap to change shop logo">
+              {profileDraft.logo ? (
+                <img src={profileDraft.logo} alt={profileDraft.name || brand.name} />
+              ) : user?.picture ? (
+                <img src={user.picture} alt={user.name} />
+              ) : (
+                <span>{((profileDraft.name || brand.name)?.[0] || 'S').toUpperCase()}</span>
+              )}
+              <span className="pos-prof-logo-cam" aria-hidden="true">
+                <IconCamera size={12} />
+              </span>
+              <input
+                type="file"
+                accept="image/*"
+                className="pos-photo-input"
+                onChange={(e) => {
+                  void handleProfileLogoChange(e.target.files?.[0]);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+            <input
+              type="text"
+              className="pos-prof-company-input"
+              value={profileDraft.name}
+              aria-label="Company name"
+              placeholder="Company / Shop Name"
+              onChange={(e) => setProfileDraft((p) => ({ ...p, name: e.target.value }))}
+            />
+            <div className="pos-prof-sub">
+              {profileDraft.phone || user?.email || user?.name || 'Counter POS'}
+            </div>
+          </div>
+
+          <div className="pos-prof-body">
+            {/* 3 Quick-Action Cards (Blinkit Reference) */}
+            <div className="pos-prof-quick-grid">
+              <button
+                type="button"
+                className="pos-prof-quick-card"
+                onClick={() => {
+                  setProfileOpen(false);
+                  setSubTab('receipts');
+                }}
+              >
+                <span className="pos-prof-quick-icon" aria-hidden="true">
+                  <IconReceipt size={20} />
+                </span>
+                <span className="pos-prof-quick-title">Receipts</span>
+                <span className="pos-prof-quick-meta">{salesStats.allCount} bills</span>
+              </button>
+
+              <button
+                type="button"
+                className="pos-prof-quick-card"
+                onClick={() => {
+                  setProfileOpen(false);
+                  setReportsOpen(true);
+                }}
+              >
+                <span className="pos-prof-quick-icon" aria-hidden="true">
+                  <IconBarChart size={20} />
+                </span>
+                <span className="pos-prof-quick-title">Reports</span>
+                <span className="pos-prof-quick-meta">₹{Math.round(salesStats.todayTotal).toLocaleString('en-IN')}</span>
+              </button>
+
+              <button
+                type="button"
+                className="pos-prof-quick-card"
+                onClick={() => {
+                  setProfileOpen(false);
+                  onSwitchTab('printer');
+                }}
+              >
+                <span className="pos-prof-quick-icon" aria-hidden="true">
+                  <IconPrinter size={20} />
+                </span>
+                <span className="pos-prof-quick-title">Printer</span>
+                <span className="pos-prof-quick-meta" style={{ color: btConnected ? '#006D30' : undefined }}>
+                  {btConnected ? 'Connected' : 'Setup'}
+                </span>
+              </button>
+            </div>
+
+            {/* Highlighted Printer Status Bar */}
+            <button
+              type="button"
+              className="pos-prof-highlight-bar"
+              onClick={() => {
+                if (btStatus === 'connected') onDisconnectBt();
+                else onConnectBt();
+              }}
+            >
+              <div className="pos-prof-row-left">
+                <span className="pos-prof-row-icon" style={{ background: btConnected ? '#E6F8EC' : '#EFF4FF', color: btConnected ? '#006D30' : '#0037B0' }}>
+                  <IconPrinter size={16} />
+                </span>
+                <div className="pos-prof-row-text">
+                  <span className="pos-prof-row-label">
+                    {btStatus === 'connected'
+                      ? `Bluetooth: ${btDeviceName || 'Printer'}`
+                      : btStatus === 'connecting'
+                        ? 'Connecting Bluetooth Printer...'
+                        : 'Bluetooth Printer'}
+                  </span>
+                  <span className="pos-prof-row-val">
+                    {btStatus === 'connected' ? 'Tap to disconnect' : 'Tap to pair & print directly'}
+                  </span>
+                </div>
+              </div>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <span className={`pos-prof-badge${btConnected ? '' : ' muted'}`}>
+                  {btConnected ? 'LIVE' : 'CONNECT'}
+                </span>
+                <IconChevronRight size={15} className="pos-prof-chevron" />
+              </div>
+            </button>
+
+            {/* Section 1: PERSONAL INFO (Editable) */}
+            <section className="pos-prof-section">
+              <div className="pos-prof-sec-head">
+                <h3 className="pos-prof-section-title">Personal Info</h3>
+                {profileSavedMsg && <span className="pos-prof-saved-pill">{profileSavedMsg}</span>}
+              </div>
+              <div className="pos-prof-card">
+                <label className="pos-prof-row">
+                  <div className="pos-prof-row-left" style={{ width: '100%' }}>
+                    <span className="pos-prof-row-icon"><IconUser size={16} /></span>
+                    <div className="pos-prof-row-text" style={{ flex: 1 }}>
+                      <span className="pos-prof-row-label">Shop / Company Name</span>
+                      <input
+                        type="text"
+                        className="pos-prof-edit-input"
+                        value={profileDraft.name}
+                        placeholder="Enter shop name"
+                        onChange={(e) => setProfileDraft((p) => ({ ...p, name: e.target.value }))}
+                      />
+                    </div>
+                  </div>
+                </label>
+                <label className="pos-prof-row">
+                  <div className="pos-prof-row-left" style={{ width: '100%' }}>
+                    <span className="pos-prof-row-icon"><IconMapPin size={16} /></span>
+                    <div className="pos-prof-row-text" style={{ flex: 1 }}>
+                      <span className="pos-prof-row-label">Address</span>
+                      <input
+                        type="text"
+                        className="pos-prof-edit-input"
+                        value={profileDraft.address}
+                        placeholder="Enter shop address"
+                        onChange={(e) => setProfileDraft((p) => ({ ...p, address: e.target.value }))}
+                      />
+                    </div>
+                  </div>
+                </label>
+                <label className="pos-prof-row">
+                  <div className="pos-prof-row-left" style={{ width: '100%' }}>
+                    <span className="pos-prof-row-icon"><IconPhone size={16} /></span>
+                    <div className="pos-prof-row-text" style={{ flex: 1 }}>
+                      <span className="pos-prof-row-label">Phone</span>
+                      <input
+                        type="tel"
+                        className="pos-prof-edit-input"
+                        value={profileDraft.phone}
+                        placeholder="Enter phone number"
+                        onChange={(e) => setProfileDraft((p) => ({ ...p, phone: e.target.value }))}
+                      />
+                    </div>
+                  </div>
+                </label>
+                <label className="pos-prof-row">
+                  <div className="pos-prof-row-left" style={{ width: '100%' }}>
+                    <span className="pos-prof-row-icon"><IconMessageCircle size={16} /></span>
+                    <div className="pos-prof-row-text" style={{ flex: 1 }}>
+                      <span className="pos-prof-row-label">WhatsApp Number</span>
+                      <input
+                        type="tel"
+                        className="pos-prof-edit-input"
+                        value={profileDraft.whatsapp}
+                        placeholder="Enter WhatsApp number"
+                        onChange={(e) => setProfileDraft((p) => ({ ...p, whatsapp: e.target.value }))}
+                      />
+                    </div>
+                  </div>
+                </label>
+                {user?.email && (
+                  <div className="pos-prof-row">
+                    <div className="pos-prof-row-left">
+                      <span className="pos-prof-row-icon"><IconMail size={16} /></span>
+                      <div className="pos-prof-row-text">
+                        <span className="pos-prof-row-label">Email</span>
+                        <span className="pos-prof-row-val">{user.email}</span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* Section 2: RECEIPT (Editable) */}
+            <section className="pos-prof-section">
+              <h3 className="pos-prof-section-title">Receipt</h3>
+              <div className="pos-prof-card">
+                <label className="pos-prof-row">
+                  <div className="pos-prof-row-left" style={{ width: '100%' }}>
+                    <span className="pos-prof-row-icon"><IconTag size={16} /></span>
+                    <div className="pos-prof-row-text" style={{ flex: 1 }}>
+                      <span className="pos-prof-row-label">Bill Prefix</span>
+                      <input
+                        type="text"
+                        className="pos-prof-edit-input"
+                        value={profileDraft.billPrefix}
+                        placeholder="e.g. AA"
+                        onChange={(e) => setProfileDraft((p) => ({ ...p, billPrefix: e.target.value }))}
+                      />
+                    </div>
+                  </div>
+                </label>
+                <label className="pos-prof-row">
+                  <div className="pos-prof-row-left" style={{ width: '100%' }}>
+                    <span className="pos-prof-row-icon"><IconTag size={16} /></span>
+                    <div className="pos-prof-row-text" style={{ flex: 1 }}>
+                      <span className="pos-prof-row-label">Tagline</span>
+                      <input
+                        type="text"
+                        className="pos-prof-edit-input"
+                        value={profileDraft.tagline}
+                        placeholder="Optional shop tagline"
+                        onChange={(e) => setProfileDraft((p) => ({ ...p, tagline: e.target.value }))}
+                      />
+                    </div>
+                  </div>
+                </label>
+                <label className="pos-prof-row">
+                  <div className="pos-prof-row-left" style={{ width: '100%' }}>
+                    <span className="pos-prof-row-icon"><IconQrCode size={16} /></span>
+                    <div className="pos-prof-row-text" style={{ flex: 1 }}>
+                      <span className="pos-prof-row-label">UPI QR on Bills</span>
+                      <input
+                        type="text"
+                        className="pos-prof-edit-input"
+                        value={profileDraft.upiId}
+                        placeholder="shopname@okaxis"
+                        onChange={(e) => setProfileDraft((p) => ({ ...p, upiId: e.target.value }))}
+                      />
+                    </div>
+                  </div>
+                </label>
+                <label className="pos-prof-row">
+                  <div className="pos-prof-row-left" style={{ width: '100%' }}>
+                    <span className="pos-prof-row-icon"><IconMessageCircle size={16} /></span>
+                    <div className="pos-prof-row-text" style={{ flex: 1 }}>
+                      <span className="pos-prof-row-label">Footer Note</span>
+                      <input
+                        type="text"
+                        className="pos-prof-edit-input"
+                        value={profileDraft.footer}
+                        placeholder="Thank you! Visit again"
+                        onChange={(e) => setProfileDraft((p) => ({ ...p, footer: e.target.value }))}
+                      />
+                    </div>
+                  </div>
+                </label>
+                {onUpdateBrand && (
+                  <div className="pos-prof-save-wrap">
+                    <button
+                      type="button"
+                      className="pos-prof-save-btn"
+                      disabled={profileSaving}
+                      onClick={() => void handleSaveProfile()}
+                    >
+                      {profileSaving ? 'Saving...' : 'Save Profile & Receipt Settings'}
+                    </button>
+                  </div>
+                )}
+                {lastReceipt && (
+                  <button
+                    type="button"
+                    className="pos-prof-row clickable"
+                    onClick={() => {
+                      setProfileOpen(false);
+                      setReceiptPreview(lastReceipt);
+                    }}
+                  >
+                    <div className="pos-prof-row-left">
+                      <span className="pos-prof-row-icon"><IconReceipt size={16} /></span>
+                      <div className="pos-prof-row-text">
+                        <span className="pos-prof-row-label">View / Print Last Bill</span>
+                        <span className="pos-prof-row-val">
+                          #{lastReceipt.receipt_no} • ₹{formatMoney(lastReceipt.total)}
+                        </span>
+                      </div>
+                    </div>
+                    <IconChevronRight size={15} className="pos-prof-chevron" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="pos-prof-row clickable"
+                  onClick={() => {
+                    setProfileOpen(false);
+                    setSubTab('receipts');
+                  }}
+                >
+                  <div className="pos-prof-row-left">
+                    <span className="pos-prof-row-icon"><IconReceipt size={16} /></span>
+                    <div className="pos-prof-row-text">
+                      <span className="pos-prof-row-label">All Saved Receipts</span>
+                      <span className="pos-prof-row-val">{salesStats.allCount} total receipts</span>
+                    </div>
+                  </div>
+                  <IconChevronRight size={15} className="pos-prof-chevron" />
+                </button>
+              </div>
+            </section>
+
+            {/* Section 3: REPORT (From Sketch) */}
+            <section className="pos-prof-section">
+              <h3 className="pos-prof-section-title">Report</h3>
+              <div className="pos-prof-card">
+                <div className="pos-prof-row">
+                  <div className="pos-prof-row-left">
+                    <span className="pos-prof-row-icon"><IconCalendar size={16} /></span>
+                    <div className="pos-prof-row-text">
+                      <span className="pos-prof-row-label">Today&apos;s Sales</span>
+                      <span className="pos-prof-row-val">
+                        ₹{Math.round(salesStats.todayTotal).toLocaleString('en-IN')} across {salesStats.todayCount} bill{salesStats.todayCount === 1 ? '' : 's'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <div className="pos-prof-row">
+                  <div className="pos-prof-row-left">
+                    <span className="pos-prof-row-icon"><IconTrendingUp size={16} /></span>
+                    <div className="pos-prof-row-text">
+                      <span className="pos-prof-row-label">All-Time Sales</span>
+                      <span className="pos-prof-row-val">
+                        ₹{Math.round(salesStats.allTotal).toLocaleString('en-IN')} ({salesStats.allCount} bills)
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="pos-prof-row clickable"
+                  onClick={onBackupData}
+                >
+                  <div className="pos-prof-row-left">
+                    <span className="pos-prof-row-icon"><IconDownload size={16} /></span>
+                    <div className="pos-prof-row-text">
+                      <span className="pos-prof-row-label">Export JSON Backup</span>
+                      <span className="pos-prof-row-val">Download inventory &amp; sales backup</span>
+                    </div>
+                  </div>
+                  <IconChevronRight size={15} className="pos-prof-chevron" />
+                </button>
+                <button
+                  type="button"
+                  className="pos-prof-row clickable"
+                  onClick={() => {
+                    setProfileOpen(false);
+                    setReportsOpen(true);
+                  }}
+                >
+                  <div className="pos-prof-row-left">
+                    <span className="pos-prof-row-icon"><IconBarChart size={16} /></span>
+                    <div className="pos-prof-row-text">
+                      <span className="pos-prof-row-label">Graphical Sales &amp; Profit Reports</span>
+                      <span className="pos-prof-row-val">Charts, top products &amp; profit margin</span>
+                    </div>
+                  </div>
+                  <IconChevronRight size={15} className="pos-prof-chevron" />
+                </button>
+              </div>
+            </section>
+
+            {/* Section 4: PRINTING & PREFERENCES */}
+            <section className="pos-prof-section">
+              <h3 className="pos-prof-section-title">Settings &amp; Printing</h3>
+              <div className="pos-prof-card">
+                <button
+                  type="button"
+                  className="pos-prof-row clickable"
+                  onClick={() => setMobileFrame((v) => !v)}
+                >
+                  <div className="pos-prof-row-left">
+                    <span className="pos-prof-row-icon"><IconSmartphone size={16} /></span>
+                    <div className="pos-prof-row-text">
+                      <span className="pos-prof-row-label">POS Appearance</span>
+                      <span className="pos-prof-row-val">{mobileFrame ? 'Mobile View' : 'Full Width'}</span>
+                    </div>
+                  </div>
+                  <IconChevronRight size={15} className="pos-prof-chevron" />
+                </button>
+                <button
+                  type="button"
+                  className="pos-prof-row clickable"
+                  onClick={() => {
+                    setProfileOpen(false);
+                    onSwitchTab('printer');
+                  }}
+                >
+                  <div className="pos-prof-row-left">
+                    <span className="pos-prof-row-icon"><IconSettings size={16} /></span>
+                    <div className="pos-prof-row-text">
+                      <span className="pos-prof-row-label">Printer Setup &amp; Test Print</span>
+                      <span className="pos-prof-row-val">Configure thermal Bluetooth printer</span>
+                    </div>
+                  </div>
+                  <IconChevronRight size={15} className="pos-prof-chevron" />
+                </button>
+              </div>
+            </section>
+
+            {user && (
+              <button
+                type="button"
+                className="pos-prof-signout"
+                onClick={onLogout}
+              >
+                Sign Out
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Graphical Reports View */}
+      {reportsOpen && (
+        <PosReportsView
+          sales={allSales}
+          inventory={inventory}
+          onClose={() => setReportsOpen(false)}
+          onBackupData={onBackupData}
+        />
+      )}
+
+
+
+      {/* Customer Adding Popup (POS Tab Style) */}
+      {customerModalOpen && (
+        <div className="pos-modal-backdrop" onClick={() => setCustomerModalOpen(false)}>
+          <div className="pos-modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="pos-modal-head">
+              <h3 className="pos-modal-title">Customer Details</h3>
+              <button
+                type="button"
+                className="pos-modal-close"
+                aria-label="Close customer popup"
+                onClick={() => setCustomerModalOpen(false)}
+              >
+                ✕
+              </button>
+            </div>
+            <form
+              className="pos-modal-body"
+              onSubmit={(e) => {
+                e.preventDefault();
+                setCustomerModalOpen(false);
+              }}
+            >
+              <label className="pos-field-label">
+                <span className="pos-field-caption">Customer Name</span>
+                <input
+                  type="text"
+                  className="pos-form-input"
+                  placeholder="Enter customer name"
+                  value={customerName}
+                  onChange={(e) => setCustomerName(e.target.value)}
+                />
+              </label>
+
+              <label className="pos-field-label">
+                <span className="pos-field-caption">Mobile Number</span>
+                <input
+                  type="tel"
+                  className="pos-form-input"
+                  placeholder="Enter mobile number"
+                  value={customerPhone}
+                  onChange={(e) => setCustomerPhone(e.target.value)}
+                />
+              </label>
+
+              <div className="pos-modal-actions">
+                {(customerName || customerPhone) && (
+                  <button
+                    type="button"
+                    className="pos-btn-muted"
+                    onClick={() => {
+                      setCustomerName('');
+                      setCustomerPhone('');
+                    }}
+                  >
+                    Clear
+                  </button>
+                )}
+                <button type="submit" className="pos-btn-primary-green">
+                  Save Details
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Held Bills Modal (POS Tab Style) */}
+      {heldModalOpen && (
+        <div className="pos-modal-backdrop" onClick={() => setHeldModalOpen(false)}>
+          <div className="pos-modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="pos-modal-head">
+              <h3 className="pos-modal-title">Held Bills ({heldBills.length})</h3>
+              <button
+                type="button"
+                className="pos-modal-close"
+                aria-label="Close held bills"
+                onClick={() => setHeldModalOpen(false)}
+              >
+                ✕
+              </button>
+            </div>
+            <div className="pos-modal-body">
+              {heldBills.length === 0 ? (
+                <div style={{ textAlign: 'center', color: '#434655', fontSize: 13, padding: '12px 0' }}>
+                  No held bills.
+                </div>
+              ) : (
+                heldBills.map((h) => {
+                  const total = h.cart.reduce((s, c) => s + c.total, 0);
+                  const mins = Math.max(0, Math.floor((heldModalNow - h.heldAt) / 60000));
+                  return (
+                    <div key={h.id} className="pos-held-card">
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        {h.customerName && (
+                          <div style={{ fontWeight: 700, fontSize: 13, color: '#0037B0' }}>
+                            👤 {h.customerName}
+                          </div>
+                        )}
+                        <div style={{ fontSize: 12, color: '#434655' }}>
+                          {h.cart.length} item{h.cart.length !== 1 ? 's' : ''} • {mins < 1 ? 'just now' : `${mins}m ago`}
+                        </div>
+                        <div style={{ fontWeight: 700, fontSize: 15, color: '#006D30', marginTop: 2 }}>
+                          ₹{formatMoney(total)}
+                        </div>
+                        <div style={{ fontSize: 11, color: '#434655', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {h.cart.slice(0, 3).map((c) => c.name).join(', ')}
+                          {h.cart.length > 3 ? '...' : ''}
+                        </div>
+                      </div>
+                      <div className="pos-held-actions">
+                        <button
+                          type="button"
+                          className="pos-held-resume-btn"
+                          onClick={() => void handleResumeBill(h.id, Date.now())}
+                        >
+                          ▶ Resume
+                        </button>
+                        <button
+                          type="button"
+                          className="pos-held-discard-btn"
+                          onClick={() => void handleDiscardHeldBill(h.id)}
+                        >
+                          ✕ Discard
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Compact In-Mobile Print View + WhatsApp Share */}
+      {receiptPreview && (
+        <div className="pos-modal-backdrop" onClick={() => setReceiptPreview(null)}>
+          <div className="pos-modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="pos-modal-head green">
+              <h3 className="pos-modal-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <IconCheckCircle size={18} />
+                <span>Bill Saved</span>
+              </h3>
+              <button
+                type="button"
+                className="pos-modal-close"
+                aria-label="Close print view"
+                onClick={() => setReceiptPreview(null)}
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="pos-receipt-wrap">
+              <div className="pos-thermal-paper">
+                <div style={{ fontWeight: 'bold', fontSize: 15, textAlign: 'center', letterSpacing: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 5 }}>
+                  {brand.logo && <img src={brand.logo} alt="" style={{ height: 22, width: 'auto' }} />}
+                  {brand.name.toUpperCase()}
+                </div>
+                {(brand.tagline || brand.address || brand.phone) && (
+                  <div style={{ fontSize: 9, textAlign: 'center', color: '#555', marginBottom: 6 }}>
+                    {[brand.tagline, brand.address, brand.phone && `Ph: ${brand.phone}`].filter(Boolean).join(' · ')}
+                  </div>
+                )}
+
+                <div style={{ borderTop: '2px solid #000', borderBottom: '1px dashed #aaa', padding: '5px 0', margin: '0 0 6px 0', fontSize: 10 }}>
+                  <div>Bill No : <b>{receiptPreview.receipt_no}</b></div>
+                  <div>Date    : {receiptPreview.date}</div>
+                  {receiptPreview.customerName && <div>Customer: {receiptPreview.customerName}</div>}
+                  {receiptPreview.customerPhone && <div>Mobile  : {receiptPreview.customerPhone}</div>}
+                </div>
+
+                <table className="pos-thermal-table">
+                  <thead>
+                    <tr>
+                      <th style={{ textAlign: 'left', width: '44%' }}>ITEM</th>
+                      <th style={{ textAlign: 'center', width: '14%' }}>QTY</th>
+                      <th style={{ textAlign: 'right', width: '20%' }}>RATE</th>
+                      <th style={{ textAlign: 'right', width: '22%' }}>AMT</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {receiptPreview.items.map((item, idx) => (
+                      <tr key={`${item.id}-${idx}`}>
+                        <td style={{ wordBreak: 'break-word' }}>{item.name}</td>
+                        <td style={{ textAlign: 'center' }}>
+                          {item.qty}{item.cartUnit && !sameUnit(item.cartUnit, item.unit) ? item.cartUnit : ''}
+                        </td>
+                        <td style={{ textAlign: 'right' }}>{(item.rate * (item.multiplier || 1)).toFixed(2)}</td>
+                        <td style={{ textAlign: 'right' }}>{item.total.toFixed(2)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+
+                <div style={{ textAlign: 'right', fontSize: 8, color: '#666', marginTop: 2 }}>
+                  {receiptPreview.items.length} item{receiptPreview.items.length !== 1 ? 's' : ''}
+                </div>
+
+                <div style={{ borderTop: '2px solid #000', marginTop: 5, paddingTop: 5, display: 'flex', justifyContent: 'space-between', fontWeight: 'bold', fontSize: 13 }}>
+                  <span>TOTAL</span>
+                  <span>Rs.{receiptPreview.total.toFixed(2)}</span>
+                </div>
+
+                {receiptQrUrl && (
+                  <div style={{ textAlign: 'center', marginTop: 8 }}>
+                    <img src={receiptQrUrl} alt="UPI QR" style={{ width: 124, height: 124, imageRendering: 'pixelated' }} />
+                    <div style={{ fontSize: 10, fontWeight: 'bold' }}>Scan to pay Rs.{receiptPreview.total.toFixed(2)}</div>
+                    <div style={{ fontSize: 9, color: '#555' }}>UPI: {brand.upiId}</div>
+                  </div>
+                )}
+
+                <div style={{ textAlign: 'center', marginTop: 8, fontSize: 8, color: '#888' }}>
+                  *** {brand.footer} ***
+                </div>
+              </div>
+            </div>
+
+            <div className="pos-receipt-compact-bar">
+              <button
+                type="button"
+                className="pos-wa-btn"
+                onClick={() => onShareWhatsApp(receiptPreview)}
+              >
+                <IconMessageCircle size={16} />
+                <span>Share on WhatsApp</span>
+              </button>
+              <button
+                type="button"
+                className="pos-reprint-icon-btn"
+                title={btConnected ? 'Reprint on Bluetooth Printer' : 'Print'}
+                aria-label="Reprint"
+                onClick={() => onPrintBt(receiptPreview)}
+              >
+                <IconPrinter size={18} />
+              </button>
+              <button
+                type="button"
+                className="pos-btn-muted"
+                style={{ minHeight: 40, borderRadius: 9999 }}
+                onClick={() => setReceiptPreview(null)}
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
