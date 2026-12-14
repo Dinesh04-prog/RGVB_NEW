@@ -48,6 +48,7 @@ import {
   IconSearch,
   IconSettings,
   IconSmartphone,
+  IconStar,
   IconTag,
   IconTrendingUp,
   IconUser,
@@ -533,6 +534,37 @@ export default function PosTab({
     [filteredProducts, visibleLimit],
   );
 
+  // Frequency count across all saved receipts (how many bills each item appears in)
+  const itemFrequencyMap = useMemo(() => {
+    const freq = new Map<string, number>();
+    for (const sale of allSales) {
+      for (const line of sale.items || []) {
+        freq.set(line.id, (freq.get(line.id) || 0) + 1);
+      }
+    }
+    return freq;
+  }, [allSales]);
+
+  const { favoriteProducts, frequentProducts, remainingProducts } = useMemo(() => {
+    const favs: PosInventoryItem[] = [];
+    const nonFavs: PosInventoryItem[] = [];
+    for (const item of filteredProducts) {
+      if (favoriteIds.has(item.id)) favs.push(item);
+      else nonFavs.push(item);
+    }
+    const freqList = nonFavs
+      .filter((item) => (itemFrequencyMap.get(item.id) || 0) > 0)
+      .sort((a, b) => (itemFrequencyMap.get(b.id) || 0) - (itemFrequencyMap.get(a.id) || 0))
+      .slice(0, 10);
+    const freqIds = new Set(freqList.map((i) => i.id));
+    const rest = nonFavs.filter((item) => !freqIds.has(item.id));
+    return {
+      favoriteProducts: favs,
+      frequentProducts: freqList,
+      remainingProducts: rest,
+    };
+  }, [filteredProducts, favoriteIds, itemFrequencyMap]);
+
   const totals = useMemo(() => {
     let totalUnits = 0;
     let totalAmount = 0;
@@ -960,6 +992,138 @@ export default function PosTab({
     return <span className="pos-card-ph">{placeholderText(names.eng, names.marathi)}</span>;
   };
 
+  const renderProductCard = (item: PosInventoryItem) => {
+    const { name, unit, effRate, qty, total, image } = getCardState(item);
+    const hasImg = !!image && !brokenImages[item.id];
+    const unitOptions = unitChoicesForItem(item, unit);
+    const isFav = favoriteIds.has(item.id);
+
+    return (
+      <article key={item.id} className={`pos-card${qty > 0 ? ' in-cart' : ''}`}>
+        {/* 1. PHOTO (editable via click/tap) + Favorite star */}
+        <label
+          className={`pos-card-media ${hasImg ? '' : `ph-${cardTint(item.id)}`}`}
+          title="Tap to change photo"
+        >
+          {renderThumb(item, image)}
+          <button
+            type="button"
+            className={`pos-card-fav-btn${isFav ? ' active' : ''}`}
+            aria-label={isFav ? `Remove ${name} from favorites` : `Add ${name} to favorites`}
+            title={isFav ? 'Remove from Favorites' : 'Add to Favorites'}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onToggleFavorite(item.id);
+            }}
+          >
+            <IconStar size={12} filled={isFav} />
+          </button>
+          <span className="pos-photo-badge" aria-hidden="true">
+            <IconCamera size={13} />
+          </span>
+          <input
+            type="file"
+            accept="image/*"
+            className="pos-photo-input"
+            onChange={(e) => {
+              void handleCardPhotoChange(item, e.target.files?.[0]);
+              e.target.value = '';
+            }}
+          />
+        </label>
+
+        {/* 2. NAME (editable) */}
+        <input
+          type="text"
+          className="pos-card-name-input"
+          value={name}
+          aria-label={`Item name for ${item.id}`}
+          onChange={(e) => handleCardNameChange(item, e.target.value)}
+        />
+
+        {/* 3. 2x2 Editable Controls: [- qty +] [UNIT] / [RATE] [TOTAL] */}
+        <div className="pos-card-grid2">
+          <div className="pos-cell-stepper">
+            <button
+              type="button"
+              className="pos-cell-step-btn"
+              aria-label={`Decrease ${name}`}
+              onClick={() => updateCartQty(item, -1)}
+            >
+              −
+            </button>
+            <input
+              type="text"
+              inputMode="decimal"
+              className="pos-cell-qty-input"
+              value={qtyTextDrafts[item.id] ?? String(qty)}
+              aria-label={`Quantity for ${name}`}
+              onFocus={(e) => e.target.select()}
+              onChange={(e) => handleCardQtyInput(item, e.target.value)}
+              onBlur={() => handleCardQtyBlur(item)}
+            />
+            <button
+              type="button"
+              className="pos-cell-step-btn"
+              aria-label={`Increase ${name}`}
+              onClick={() => updateCartQty(item, 1)}
+            >
+              +
+            </button>
+          </div>
+
+          <select
+            className="pos-cell-unit-select"
+            value={unit}
+            aria-label={`Unit for ${name}`}
+            onChange={(e) => handleCardUnitChange(item, e.target.value)}
+          >
+            {unitOptions.map((u) => (
+              <option key={u} value={u}>
+                {u}
+              </option>
+            ))}
+          </select>
+
+          <label className="pos-cell-box">
+            <span className="pos-cell-label">RATE</span>
+            <div className="pos-cell-num-row">
+              <span className="pos-cell-rupee">₹</span>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                className="pos-cell-num-input"
+                value={effRate}
+                aria-label={`Rate for ${name}`}
+                onFocus={(e) => e.target.select()}
+                onChange={(e) => handleCardRateChange(item, e.target.value)}
+              />
+            </div>
+          </label>
+
+          <label className="pos-cell-box total">
+            <span className="pos-cell-label">TOTAL</span>
+            <div className="pos-cell-num-row">
+              <span className="pos-cell-rupee">₹</span>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                className="pos-cell-num-input"
+                value={Number(total.toFixed(2))}
+                aria-label={`Total for ${name}`}
+                onFocus={(e) => e.target.select()}
+                onChange={(e) => handleCardTotalChange(item, e.target.value)}
+              />
+            </div>
+          </label>
+        </div>
+      </article>
+    );
+  };
+
   return (
     <div className={`pos-shell${mobileFrame ? ' pos-mobile-frame' : ''}`}>
       {/* Blue Top Header with Search, Barcode & Profile */}
@@ -1143,126 +1307,10 @@ export default function PosTab({
               </button>
             )}
           </div>
-        ) : (
+        ) : searchQuery.trim() ? (
           <>
             <div className="pos-grid">
-              {displayedProducts.map((item) => {
-                const { name, unit, effRate, qty, total, image } = getCardState(item);
-                const hasImg = !!image && !brokenImages[item.id];
-                const unitOptions = unitChoicesForItem(item, unit);
-
-                return (
-                  <article key={item.id} className={`pos-card${qty > 0 ? ' in-cart' : ''}`}>
-                    {/* 1. PHOTO (editable via click/tap) */}
-                    <label
-                      className={`pos-card-media ${hasImg ? '' : `ph-${cardTint(item.id)}`}`}
-                      title="Tap to change photo"
-                    >
-                      {renderThumb(item, image)}
-                      <span className="pos-photo-badge" aria-hidden="true">
-                        <IconCamera size={13} />
-                      </span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        className="pos-photo-input"
-                        onChange={(e) => {
-                          void handleCardPhotoChange(item, e.target.files?.[0]);
-                          e.target.value = '';
-                        }}
-                      />
-                    </label>
-
-                    {/* 2. NAME (editable) */}
-                    <input
-                      type="text"
-                      className="pos-card-name-input"
-                      value={name}
-                      aria-label={`Item name for ${item.id}`}
-                      onChange={(e) => handleCardNameChange(item, e.target.value)}
-                    />
-
-                    {/* 3. 2x2 Editable Controls: [- qty +] [UNIT] / [RATE] [TOTAL] */}
-                    <div className="pos-card-grid2">
-                      <div className="pos-cell-stepper">
-                        <button
-                          type="button"
-                          className="pos-cell-step-btn"
-                          aria-label={`Decrease ${name}`}
-                          onClick={() => updateCartQty(item, -1)}
-                        >
-                          −
-                        </button>
-                        <input
-                          type="text"
-                          inputMode="decimal"
-                          className="pos-cell-qty-input"
-                          value={qtyTextDrafts[item.id] ?? String(qty)}
-                          aria-label={`Quantity for ${name}`}
-                          onFocus={(e) => e.target.select()}
-                          onChange={(e) => handleCardQtyInput(item, e.target.value)}
-                          onBlur={() => handleCardQtyBlur(item)}
-                        />
-                        <button
-                          type="button"
-                          className="pos-cell-step-btn"
-                          aria-label={`Increase ${name}`}
-                          onClick={() => updateCartQty(item, 1)}
-                        >
-                          +
-                        </button>
-                      </div>
-
-                      <select
-                        className="pos-cell-unit-select"
-                        value={unit}
-                        aria-label={`Unit for ${name}`}
-                        onChange={(e) => handleCardUnitChange(item, e.target.value)}
-                      >
-                        {unitOptions.map((u) => (
-                          <option key={u} value={u}>
-                            {u}
-                          </option>
-                        ))}
-                      </select>
-
-                      <label className="pos-cell-box">
-                        <span className="pos-cell-label">RATE</span>
-                        <div className="pos-cell-num-row">
-                          <span className="pos-cell-rupee">₹</span>
-                          <input
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            className="pos-cell-num-input"
-                            value={effRate}
-                            aria-label={`Rate for ${name}`}
-                            onFocus={(e) => e.target.select()}
-                            onChange={(e) => handleCardRateChange(item, e.target.value)}
-                          />
-                        </div>
-                      </label>
-
-                      <label className="pos-cell-box total">
-                        <span className="pos-cell-label">TOTAL</span>
-                        <div className="pos-cell-num-row">
-                          <span className="pos-cell-rupee">₹</span>
-                          <input
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            className="pos-cell-num-input"
-                            value={Number(total.toFixed(2))}
-                            aria-label={`Total for ${name}`}
-                            onFocus={(e) => e.target.select()}
-                            onChange={(e) => handleCardTotalChange(item, e.target.value)}
-                          />
-                        </div>
-                      </label>
-                    </div>
-                  </article>
-                );
-              })}
+              {displayedProducts.map(renderProductCard)}
             </div>
 
             {filteredProducts.length > visibleLimit && (
@@ -1275,6 +1323,67 @@ export default function PosTab({
                   Show more ({filteredProducts.length - visibleLimit} remaining)
                 </button>
               </div>
+            )}
+          </>
+        ) : (
+          <>
+            {favoriteProducts.length > 0 && (
+              <section className="pos-cat-section">
+                <div className="pos-sec-head">
+                  <span className="pos-sec-title fav">
+                    <IconStar size={14} filled />
+                    <span>Favorite Items</span>
+                  </span>
+                  <span className="pos-sec-count">{favoriteProducts.length}</span>
+                </div>
+                <div className="pos-grid">
+                  {favoriteProducts.map(renderProductCard)}
+                </div>
+              </section>
+            )}
+
+            {frequentProducts.length > 0 && (
+              <section className="pos-cat-section">
+                <div className="pos-sec-head">
+                  <span className="pos-sec-title freq">
+                    <IconTrendingUp size={14} />
+                    <span>Most Frequently Taken</span>
+                  </span>
+                  <span className="pos-sec-count">{frequentProducts.length}</span>
+                </div>
+                <div className="pos-grid">
+                  {frequentProducts.map(renderProductCard)}
+                </div>
+              </section>
+            )}
+
+            {remainingProducts.length > 0 && (
+              <section className="pos-cat-section">
+                {(favoriteProducts.length > 0 || frequentProducts.length > 0) && (
+                  <div className="pos-sec-head">
+                    <span className="pos-sec-title all">
+                      <IconPackage size={14} />
+                      <span>All Other Items</span>
+                    </span>
+                    <span className="pos-sec-count">{remainingProducts.length}</span>
+                  </div>
+                )}
+                <div className="pos-grid">
+                  {remainingProducts.slice(0, visibleLimit).map(renderProductCard)}
+                </div>
+
+                {remainingProducts.length > visibleLimit && (
+                  <div className="pos-load-more-wrap">
+                    <button
+                      type="button"
+                      className="pos-load-more-btn"
+                      onClick={() => setVisibleLimit((n) => n + PAGE_SIZE)}
+                    >
+                      Show more ({remainingProducts.length - visibleLimit} remaining)
+                    </button>
+                  </div>
+                )}
+              </section>
             )}
           </>
         )}

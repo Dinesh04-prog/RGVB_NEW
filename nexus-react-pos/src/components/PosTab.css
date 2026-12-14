@@ -496,6 +496,81 @@
   font-variant-numeric: tabular-nums;
 }
 
+.pos-cat-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pos-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 0;
+}
+
+.pos-sec-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: -0.1px;
+  color: var(--pos-on-surface);
+}
+
+.pos-sec-title.fav {
+  color: #B45309;
+}
+
+.pos-sec-title.freq {
+  color: var(--pos-secondary-deep);
+}
+
+.pos-sec-title.all {
+  color: var(--pos-primary-deep);
+}
+
+.pos-sec-count {
+  padding: 2px 8px;
+  border-radius: 9999px;
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--pos-on-surface-variant);
+  font-family: var(--pos-font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.pos-card-fav-btn {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid var(--pos-outline-variant);
+  color: #94A3B8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  z-index: 2;
+  transition: transform 110ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.pos-card-fav-btn.active {
+  color: #F59E0B;
+  border-color: #FDE68A;
+  background: #FFFBEB;
+}
+
+.pos-card-fav-btn:active {
+  transform: scale(0.9);
+}
+
 .pos-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
