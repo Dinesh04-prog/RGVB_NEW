@@ -82,6 +82,11 @@ class MainActivity : AppCompatActivity() {
             allowFileAccess = false
             allowContentAccess = false
             databaseEnabled = true
+            useWideViewPort = true
+            loadWithOverviewMode = false
+            setSupportZoom(true)
+            builtInZoomControls = false
+            displayZoomControls = false
             mediaPlaybackRequiresUserGesture = false
             mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
             cacheMode = WebSettings.LOAD_DEFAULT

@@ -283,3 +283,11 @@ export const IconEdit: React.FC<IconProps> = ({ size = 15, className }) => (
     <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
   </svg>
 );
+
+export const IconShoppingCart: React.FC<IconProps> = ({ size = 24, className }) => (
+  <svg {...base(size, className)}>
+    <circle cx="8" cy="21" r="1" />
+    <circle cx="19" cy="21" r="1" />
+    <path d="M2.05 2.05h2l2.66 12.42a2 2 0 0 0 2 1.58h9.78a2 2 0 0 0 1.95-1.57l1.65-7.43H5.12" />
+  </svg>
+);

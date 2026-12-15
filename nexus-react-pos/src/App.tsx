@@ -450,7 +450,10 @@ export default function App() {
   const reviewUnsubRef = useRef<(() => void) | null>(null);
   const invOverridesUnsubRef = useRef<(() => void) | null>(null);
   const [inventoryEditItem, setInventoryEditItem] = useState<InventoryItem | null>(null);
-  const [billAfterInventorySave, setBillAfterInventorySave] = useState(false);
+  const [billAfterInventorySave, setBillAfterInventorySave] = useState<false | 'billing' | 'pos'>(false);
+  const [isSavingInventoryEdit, setIsSavingInventoryEdit] = useState(false);
+  const [inventoryEditError, setInventoryEditError] = useState('');
+  const [pendingBillItem, setPendingBillItem] = useState<InventoryItem | null>(null);
   // Camera fill inside the Add / Edit popup (Android app only): fills empty fields, same save path
   const photoScan = usePhotoScanFill({
     item: inventoryEditItem, setItem: setInventoryEditItem, inventory,
@@ -518,6 +521,28 @@ export default function App() {
     }
   };
 
+  const openNewInventoryModal = (opts: {
+    barcode?: string;
+    name?: string;
+    unit?: string;
+    billAfter?: false | 'billing' | 'pos';
+  } = {}) => {
+    const rawName = (opts.name || '').trim();
+    setInventoryEditError('');
+    setPendingBillItem(null);
+    setBillAfterInventorySave(opts.billAfter ?? false);
+    setInventoryEditItem({
+      id: `INV-${Date.now()}`,
+      name: rawName,
+      ...(rawName ? { name_marathi: rawName, name_eng: rawName } : {}),
+      unit: opts.unit || 'kg',
+      price: 0,
+      purchase_price: 0,
+      stock_quantity: 0,
+      barcode: (opts.barcode || '').trim(),
+    });
+  };
+
   const startBarcodeScan = (context: 'billing' | 'inventory' | 'pos') => {
     setScanContext(context);
     setIsScanning(true);
@@ -537,16 +562,14 @@ export default function App() {
       (i.barcode && i.barcode.trim().toLowerCase() === scanned)
     );
     if (scanContext === 'inventory') {
-      setBillAfterInventorySave(false);
-      setInventoryEditItem(match ?? {
-        id: `INV-${Date.now()}`,
-        name: '',
-        unit: 'kg',
-        price: 0,
-        purchase_price: 0,
-        stock_quantity: 0,
-        barcode: clean.trim(),
-      });
+      if (match) {
+        setBillAfterInventorySave(false);
+        setInventoryEditError('');
+        setPendingBillItem(null);
+        setInventoryEditItem(match);
+      } else {
+        openNewInventoryModal({ barcode: clean.trim(), unit: 'kg', billAfter: false });
+      }
       return;
     }
 
@@ -554,7 +577,7 @@ export default function App() {
       if (match) {
         addItemToPosCart(match);
       } else {
-        setQuickAddItem({ name: '', price: '', unit: 'pcs', barcode: clean.trim() });
+        openNewInventoryModal({ barcode: clean.trim(), unit: 'pcs', billAfter: 'pos' });
       }
       return;
     }
@@ -563,16 +586,7 @@ export default function App() {
       selectItemForModal(match);
     } else {
       // Use the full inventory form so the scanned item can be completely set up.
-      setBillAfterInventorySave(true);
-      setInventoryEditItem({
-        id: `INV-${Date.now()}`,
-        name: '',
-        unit: 'pcs',
-        price: 0,
-        purchase_price: 0,
-        stock_quantity: 0,
-        barcode: clean.trim(),
-      });
+      openNewInventoryModal({ barcode: clean.trim(), unit: 'pcs', billAfter: 'billing' });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scannedBarcode, isScanning, scanContext]);
@@ -654,6 +668,7 @@ export default function App() {
       ? inventory.map(i => i.id === item.id ? item : i)
       : [...inventory, item];
     // Always update local state immediately so the UI reflects the change
+    inventoryRef.current = newInv;
     setInventory(newInv);
     await localforage.setItem('custom_inventory', newInv);
     setFuse(new Fuse(newInv, { keys: [{ name: "search_key", weight: 3 }, { name: "name_marathi", weight: 1.5 }, { name: "name", weight: 1 }, { name: "name_eng", weight: 1 }, { name: "brand", weight: 1 }, { name: "net_qty", weight: 0.5 }, { name: "full_name_eng", weight: 0.3 }], threshold: 0.45, ignoreLocation: true, distance: 300, minMatchCharLength: 2, shouldSort: true, includeScore: true }));
@@ -662,25 +677,79 @@ export default function App() {
     await syncInventoryToXlsx(newInv);
   };
 
-  const saveInventoryEdit = async () => {
-    if (!inventoryEditItem) return;
+  const saveInventoryEdit = async (addToBillAfterSave?: boolean) => {
+    if (!inventoryEditItem || isSavingInventoryEdit || photoScan.blockSave) return;
+
+    if (pendingBillItem) {
+      try {
+        addItemToPosCart(pendingBillItem);
+        setPendingBillItem(null);
+        setInventoryEditError('');
+        setInventoryEditItem(null);
+        setBillAfterInventorySave(false);
+      } catch {
+        setInventoryEditError('Could not add item to bill. Please try again.');
+      }
+      return;
+    }
+
     // Two separate name fields; at least one is needed. `name` = Marathi if present, otherwise English.
     const names = itemNameFields(inventoryEditItem);
     if (!names.eng.trim() && !names.marathi.trim()) { setEditNameErrorFor(inventoryEditItem.id); return; }
+
+    // Prevent duplicate barcode registration across inventory items
+    const rawBarcode = (inventoryEditItem.barcode || '').trim();
+    const normBarcode = rawBarcode.toLowerCase();
+    if (normBarcode) {
+      const duplicate = inventory.find(
+        i => i.id !== inventoryEditItem.id && (i.barcode || '').trim().toLowerCase() === normBarcode
+      );
+      if (duplicate) {
+        const dupName = duplicate.name_marathi || duplicate.name_eng || duplicate.name;
+        setInventoryEditError(`Barcode "${rawBarcode}" already exists on "${dupName}".`);
+        return;
+      }
+    }
+
     let item = withItemNames(inventoryEditItem, { eng: names.eng.trim(), marathi: names.marathi.trim() });
+    if (rawBarcode) item = { ...item, barcode: rawBarcode };
     // New items get the shop's short code (4 Latin + 4 Devanagari chars) if none was set
     if (!item.search_key && !inventory.some(i => i.id === item.id)) {
       const mr = item.name_marathi || item.name || '';
       const en = item.name_eng || (/[ऀ-ॿ]/.test(mr) ? transliterateDevanagariToLatin(mr) : mr);
       if (mr.trim()) item = { ...item, search_key: makeSearchKey(en, mr) };
     }
-    if (photoScan.blockSave) return;
-    await upsertInventoryItem(item);
-    photoScan.onSaved(item);
-    setInventoryEditItem(null);
-    if (billAfterInventorySave) {
-      setBillAfterInventorySave(false);
-      selectItemForModal(item);
+
+    setIsSavingInventoryEdit(true);
+    setInventoryEditError('');
+    try {
+      await upsertInventoryItem(item);
+      photoScan.onSaved(item);
+    } catch {
+      setInventoryEditError('Failed to save product to inventory. Please try again.');
+      setIsSavingInventoryEdit(false);
+      return;
+    }
+
+    const shouldBillAfter = addToBillAfterSave ?? Boolean(billAfterInventorySave);
+    try {
+      if (shouldBillAfter && billAfterInventorySave === 'pos') {
+        addItemToPosCart(item);
+        setInventoryEditItem(null);
+        setBillAfterInventorySave(false);
+      } else if (shouldBillAfter && billAfterInventorySave === 'billing') {
+        setInventoryEditItem(null);
+        setBillAfterInventorySave(false);
+        selectItemForModal(item);
+      } else {
+        setInventoryEditItem(null);
+        setBillAfterInventorySave(false);
+      }
+    } catch {
+      setPendingBillItem(item);
+      setInventoryEditError('Product saved to inventory, but adding to bill failed. Tap "Retry Add to Bill".');
+    } finally {
+      setIsSavingInventoryEdit(false);
     }
   };
 
@@ -2406,17 +2475,22 @@ export default function App() {
               setCart={setPosCart}
               onScanBarcode={() => startBarcodeScan('pos')}
               onScanInventoryBarcode={() => startBarcodeScan('inventory')}
-              onOpenQuickAdd={(prefill) => setQuickAddItem(prefill)}
+              onOpenQuickAdd={(prefill) => openNewInventoryModal({ name: prefill.name, unit: prefill.unit || 'pcs', barcode: prefill.barcode, billAfter: 'pos' })}
               onUpdateItemImage={(item, imageDataUrl) => {
                 const existing = inventory.find(i => i.id === item.id);
                 if (existing) {
                   void upsertInventoryItem(withImage(existing, imageDataUrl));
                 }
               }}
-              onAddInventoryItem={() => setInventoryEditItem({ id: `INV-${Date.now()}`, name: '', unit: 'kg', price: 0, purchase_price: 0, stock_quantity: 0, barcode: '' })}
+              onAddInventoryItem={() => openNewInventoryModal({ unit: 'kg', billAfter: false })}
               onEditInventoryItem={(item) => {
                 const full = inventory.find(i => i.id === item.id);
-                if (full) setInventoryEditItem(full);
+                if (full) {
+                  setBillAfterInventorySave(false);
+                  setInventoryEditError('');
+                  setPendingBillItem(null);
+                  setInventoryEditItem(full);
+                }
               }}
               onToggleFavorite={toggleFavorite}
               onDeleteInventoryItem={(item) => {
@@ -3643,8 +3717,16 @@ export default function App() {
               <div className="modal-header" style={{ marginBottom: '10px', fontSize: '1.1rem' }}>
                 <span>{inventory.some(i => i.id === inventoryEditItem.id) ? 'EDIT INVENTORY ITEM' : 'ADD NEW ITEM'}</span>
                 <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '6px' }}>
-                  <button style={{ border: 'none', background: 'transparent', cursor: 'pointer', fontSize: '1.2rem', lineHeight: 1 }} onClick={() => { setInventoryEditItem(null); setBillAfterInventorySave(false); }}>✕</button>
-                  {inventory.find(i => i.id === inventoryEditItem.id) && (
+                  <button
+                    style={{ border: 'none', background: 'transparent', cursor: 'pointer', fontSize: '1.2rem', lineHeight: 1 }}
+                    onClick={() => {
+                      setInventoryEditItem(null);
+                      setBillAfterInventorySave(false);
+                      setInventoryEditError('');
+                      setPendingBillItem(null);
+                    }}
+                  >✕</button>
+                  {inventory.find(i => i.id === inventoryEditItem.id) && !billAfterInventorySave && (
                     <button
                       onClick={() => deleteInventoryItem()}
                       style={{ border: 'none', background: '#dc3545', color: 'white', cursor: 'pointer', fontSize: '0.7rem', fontWeight: 'bold', borderRadius: '4px', padding: '3px 8px', lineHeight: 1.4 }}
@@ -3654,6 +3736,19 @@ export default function App() {
                   )}
                 </div>
               </div>
+
+              {billAfterInventorySave && (inventoryEditItem.barcode || '').trim() && (
+                <div style={{ background: '#F0FDF4', border: '1px solid #BBF7D0', borderRadius: 10, padding: '8px 12px', marginBottom: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span style={{ fontSize: '0.85rem', fontWeight: 700, color: '#166534' }}>Scanned Barcode</span>
+                  <span style={{ fontFamily: 'monospace', fontSize: '0.95rem', fontWeight: 700, color: '#15803D', wordBreak: 'break-all' }}>{inventoryEditItem.barcode}</span>
+                </div>
+              )}
+
+              {inventoryEditError && (
+                <div style={{ background: '#FEE2E2', border: '1px solid #FECACA', color: '#991B1B', padding: '8px 12px', borderRadius: 10, fontSize: '0.85rem', fontWeight: 600, marginBottom: 10 }}>
+                  {inventoryEditError}
+                </div>
+              )}
 
               <PhotoScanButton scan={photoScan} />
               <PhotoScanNotices scan={photoScan} onOpenExisting={setInventoryEditItem} />
@@ -3925,9 +4020,51 @@ export default function App() {
                 </div>
               </div>
 
-              <button className="modal-btn" onClick={saveInventoryEdit} disabled={photoScan.blockSave} style={{ marginTop: '20px', ...(photoScan.blockSave ? { opacity: 0.5 } : {}) }}>
-                SAVE CHANGES
-              </button>
+              {billAfterInventorySave === 'pos' && !pendingBillItem ? (
+                <div className="pos-modal-actions-row">
+                  <button
+                    type="button"
+                    className="modal-btn pos-modal-btn-secondary"
+                    onClick={() => void saveInventoryEdit(false)}
+                    disabled={photoScan.blockSave || isSavingInventoryEdit}
+                    style={(photoScan.blockSave || isSavingInventoryEdit) ? { opacity: 0.5, cursor: 'not-allowed' } : undefined}
+                  >
+                    {isSavingInventoryEdit ? 'SAVING...' : 'SAVE ITEM'}
+                  </button>
+                  <button
+                    type="button"
+                    className="modal-btn"
+                    onClick={() => void saveInventoryEdit(true)}
+                    disabled={photoScan.blockSave || isSavingInventoryEdit}
+                    style={{
+                      background: '#059669',
+                      ...((photoScan.blockSave || isSavingInventoryEdit) ? { opacity: 0.5, cursor: 'not-allowed' } : {}),
+                    }}
+                  >
+                    {isSavingInventoryEdit ? 'SAVING...' : 'SAVE & ADD TO BILL'}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="modal-btn"
+                  onClick={() => void saveInventoryEdit()}
+                  disabled={photoScan.blockSave || isSavingInventoryEdit}
+                  style={{
+                    marginTop: '20px',
+                    ...(billAfterInventorySave ? { background: '#059669' } : {}),
+                    ...((photoScan.blockSave || isSavingInventoryEdit) ? { opacity: 0.5, cursor: 'not-allowed' } : {}),
+                  }}
+                >
+                  {pendingBillItem
+                    ? 'RETRY ADD TO BILL'
+                    : isSavingInventoryEdit
+                      ? 'SAVING...'
+                      : billAfterInventorySave
+                        ? 'SAVE & ADD TO BILL'
+                        : 'SAVE CHANGES'}
+                </button>
+              )}
               <PhotoScanDebug scan={photoScan} />
             </div>
           </div>
