@@ -94,6 +94,15 @@ jobs:
             echo "::warning::No KEYSTORE_BASE64 secret: signed with the debug key (not for Google Play)"
           fi
 
+      - name: Cache Gradle dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+          key: ${{ runner.os }}-gradle-${{ hashFiles('nexus-android/**/*.gradle*', 'nexus-android/gradle.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
       # Label parser tests (pure JVM). A failure stops the build before the APK is made.
       - name: Run unit tests
         working-directory: nexus-android
