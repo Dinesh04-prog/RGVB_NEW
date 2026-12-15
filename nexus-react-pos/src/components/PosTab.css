@@ -145,12 +145,12 @@
 }
 
 .pos-header-top {
-  padding: 12px 14px 10px;
+  padding: 18px 14px 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 10px;
 }
 
 .pos-brand-col {
@@ -167,7 +167,7 @@
 }
 
 .pos-brand-title {
-  font-size: 16.5px;
+  font-size: 19px;
   font-weight: 800;
   letter-spacing: -0.3px;
   line-height: 1.2;
@@ -177,7 +177,7 @@
 }
 
 .pos-brand-sub {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--pos-on-primary-container);
   line-height: 1.25;
@@ -189,14 +189,14 @@
 .pos-header-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   flex-shrink: 0;
 }
 
 .pos-hdr-icon-btn {
   position: relative;
-  width: 32px;
-  height: 32px;
+  width: 36px;
+  height: 36px;
   border-radius: 9999px;
   border: 1px solid rgba(255, 255, 255, 0.24);
   background: rgba(255, 255, 255, 0.14);
@@ -260,7 +260,7 @@
 }
 
 .pos-wallet-pill {
-  padding: 5px 11px;
+  padding: 6px 12px;
   border-radius: 9999px;
   background: rgba(255, 255, 255, 0.14);
   backdrop-filter: blur(10px);
@@ -271,7 +271,7 @@
   align-items: center;
   gap: 5px;
   font-family: var(--pos-font-mono);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
@@ -282,8 +282,8 @@
 }
 
 .pos-profile-btn {
-  width: 36px;
-  height: 36px;
+  width: 38px;
+  height: 38px;
   border-radius: 9999px;
   background: rgba(255, 255, 255, 0.95);
   color: var(--pos-primary-deep);
@@ -383,7 +383,7 @@
 
 /* Search & Barcode */
 .pos-search-wrap {
-  padding: 0 14px 13px;
+  padding: 2px 14px 16px;
 }
 
 .pos-search-box {
@@ -2143,11 +2143,25 @@
   }
 
   .pos-header-top {
-    padding-left: 58px;
+    padding: 18px 14px 12px 58px;
   }
 
   .pos-header-actions {
     margin-left: auto;
+  }
+
+  .pos-main {
+    padding: 14px 18px 148px;
+  }
+
+  .pos-grid {
+    gap: 12px;
+  }
+
+  .pos-card {
+    max-width: 148px;
+    width: 100%;
+    margin: 0 auto;
   }
 
   .pos-view-cart-pill {
@@ -2166,7 +2180,8 @@
   .pos-profile-overlay,
   .pos-checkout-footer,
   .pos-modal-backdrop {
-    left: 0;
+    left: 0 !important;
+    width: 100%;
   }
 
   .pos-ck-sticky-footer {
@@ -2271,29 +2286,35 @@
 
 @media (max-width: 420px) {
   .pos-header-top {
-    padding: 10px 10px 8px 56px;
-    gap: 6px;
+    padding: 18px 12px 12px 56px;
+    gap: 8px;
   }
 
   .pos-brand-title {
-    font-size: 16px;
+    font-size: 18px;
   }
 
   .pos-wallet-pill {
-    padding: 4px 8px;
-    font-size: 11px;
+    padding: 5px 10px;
+    font-size: 12px;
+  }
+
+  .pos-hdr-icon-btn {
+    width: 34px;
+    height: 34px;
   }
 
   .pos-profile-btn {
-    width: 32px;
-    height: 32px;
+    width: 36px;
+    height: 36px;
   }
 
   .pos-grid {
-    gap: 6px;
+    gap: 10px;
   }
 
   .pos-card {
+    max-width: 144px;
     padding: 5px;
     gap: 4px;
   }
