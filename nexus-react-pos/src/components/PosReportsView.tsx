@@ -119,6 +119,12 @@ export default function PosReportsView({
     const marginPct = revenue > 0 ? Math.max(0, Math.min(100, (profit / revenue) * 100)) : 0;
 
     return {
+      payments: filtered.reduce((sum, bill) => {
+        const p = bill.payment;
+        if (!p) sum.unassigned += bill.total;
+        else { sum.cash += p.cash; sum.upi += p.upi; sum.credit += p.credit; }
+        return sum;
+      }, { cash: 0, upi: 0, credit: 0, unassigned: 0 }),
       billCount: filtered.length,
       revenue,
       profit,
@@ -188,6 +194,12 @@ export default function PosReportsView({
 
         {/* 4 Colorful KPI Cards */}
         <div className="pos-rep-kpi-grid">
+          {(['cash','upi','credit','unassigned'] as const).map(k => (
+            <div className="pos-rep-kpi blue" key={k}>
+              <span className="pos-rep-kpi-cap">{{cash:'CASH', upi:'UPI', credit:'CREDIT ISSUED', unassigned:'METHOD UNKNOWN'}[k]}</span>
+              <span className="pos-rep-kpi-val">₹{analytics.payments[k].toFixed(2)}</span>
+            </div>
+          ))}
           <div className="pos-rep-kpi blue">
             <span className="pos-rep-kpi-cap">TOTAL REVENUE</span>
             <span className="pos-rep-kpi-val">

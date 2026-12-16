@@ -1,0 +1,38 @@
+.pos-shell .ck-compact .pos-ck-actions-row {display:grid;grid-template-columns: 2fr 3fr; gap:8px}
+.pos-shell .ck-compact .pos-ck-actions-row .pos-ck-print-btn {background:white;color:#1646b6;border:1px solid #1646b6;font-size:15px;padding:0 4px;gap:5px;box-shadow:none}
+.pos-shell .ck-compact .pos-ck-actions-row .collect,.rg-pay footer button{background:#047857;color:white;border:0;border-radius:12px;font-size:17px;font-weight:700;min-height:50px;cursor:pointer}
+.rg-pay {position:absolute;inset:0;z-index:60;display:flex;flex-direction:column;background:white;color:#102142;font:16px/1.35 system-ui,sans-serif}
+.rg-pay *{box-sizing:border-box}
+.rg-pay header {background:linear-gradient(115deg,#102e84,#1d4ed8);display:flex;align-items:center;color:white;gap:10px;padding:max(10px,env(safe-area-inset-top)) 14px 10px;font-size:20px}
+.rg-pay header small{margin-left:auto;font-weight:700}
+.rg-pay button {color:#143373;background:white;border:1px solid #cbd7e9;border-radius:11px;font:inherit;font-weight:650;cursor:pointer;min-height:43px;padding:8px}
+.rg-pay header button{color:white;background:#ffffff20;border:none;width:42px}
+.rg-pay fieldset,.rg-pay footer{width:100%;max-width:550px;min-width:0;margin:0 auto;padding:16px;border:0}
+.rg-pay fieldset{flex:1;overflow-y:auto;overscroll-behavior:contain}
+.rg-pay fieldset>*{margin:0 0 14px}
+.rg-pay footer{padding-bottom:max(14px,env(safe-area-inset-bottom));box-shadow:0 -5px 20px #12284a0c}
+.rg-pay footer button{width:100%}
+.rg-pay footer .credit,.rg-pay .pay-tabs [aria-pressed=true]{background:#1948c1;color:white}
+.rg-pay footer button:disabled,.pos-shell .ck-compact .pos-ck-actions-row .collect:disabled{background:#65748a;cursor:default}
+.rg-pay .pay-line{display:flex;align-items:center;justify-content:space-between;padding:14px;border-radius:13px;font-weight:650;gap:5px;flex-wrap:wrap}
+.rg-pay small{display:block;font-size:14px}
+.rg-pay b{font-size:26px;font-variant-numeric:tabular-nums;color:#046540}
+.rg-pay .blue{background:#e9f2ff}
+.rg-pay .green{background:#daf8ea;color:#065438}
+.rg-pay .amber{background:#fff4d6;color:#894409}
+.rg-pay .amber b{color:inherit}
+.rg-pay .pay-tabs{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.rg-pay .pay-tabs button{padding:10px 2px;font-size:15px}
+.rg-pay svg{display:block;margin:0 auto 4px;width:25px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.rg-pay .quick [aria-pressed=true]{background:#047857}
+.rg-pay label{display:block;font-weight:650}
+.rg-pay input:not([type=checkbox]){display:block;width:100%;font-size:20px;font-weight:600;color:inherit;border:1px solid #a6b5ca;border-radius:10px;margin-top:7px;padding:12px}
+.rg-pay .pay-qr{text-align:center}
+.rg-pay .pay-qr img{display:block;width:min(180px,26vh);margin:auto}
+.rg-pay .pay-check{display:flex;align-items:center;gap:8px;font-size:15px}
+.rg-pay .pay-check input{width:21px;height:21px;flex:none;accent-color:#047857}
+.rg-pay .pay-account{width:100%;text-align:left}
+.pay-receipt{background:#e8f6ef;color:#054e32;padding:10px;font-weight:bold;text-align:center}
+.pay-receipt.due{background:#fff3db;color:#774305}
+@media(prefers-reduced-motion:no-preference){.rg-pay,.pay-receipt{animation:rgvbCheckout 180ms ease-out}}
+.pos-shell .ck-compact.pay-open > :not(.rg-pay) {display:none}

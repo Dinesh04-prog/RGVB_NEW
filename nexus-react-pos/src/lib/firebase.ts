@@ -702,3 +702,35 @@ export const leaveShopAndDeleteAccount = async () => {
   await leaveShop(me.uid);
   await deleteUser(me);
 };
+
+// A retry for the same saved sale cannot increment the customer's balance twice.
+export async function postCreditSale(r: Receipt) {
+  const p = r.payment;
+  if (!ready() || !db || p?.method !== 'Khata' || !p.accountId || p.credit !== r.total)
+    throw new Error('Invalid credit sale');
+  const account = shopDoc('khata', p.accountId);
+  const entry = doc(collection(account, 'entries'), 'sale-' + saleDocId(r));
+  const by = auth?.currentUser?.displayName || auth?.currentUser?.email || '';
+  return runTransaction(db, async tx => {
+    const prior = await tx.get(entry);
+    const customer = await tx.get(account);
+    const balance = Number(customer.data()?.balance || 0);
+    if (prior.exists()) {
+      if (prior.data().amount !== p.credit || prior.data().saleDate !== r.date)
+        throw new Error('Conflicting bill number');
+      return balance;
+    }
+    if (customer.exists() && p.newCustomer && customer.data().name !== r.customerName)
+      throw new Error('Customer was registered under another name');
+    if (!customer.exists() && (!p.newCustomer || !r.customerPhone || !r.customerName))
+      throw new Error('Missing customer');
+    const at = Date.now();
+    const updated = Math.round((balance + p.credit) * 100) / 100;
+    tx.set(entry, { type:'udhaar', amount:p.credit, billNo:r.receipt_no, at, by, saleDate:r.date });
+    tx.set(account, {
+      ...(customer.exists() ? {} : { name:r.customerName, phone:r.customerPhone }),
+      balance:updated, updatedAt:at,
+    }, {merge:true});
+    return updated;
+  });
+}

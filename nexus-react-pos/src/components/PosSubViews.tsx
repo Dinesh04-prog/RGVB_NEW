@@ -1,3 +1,5 @@
+import { paymentText } from '../lib/payment';
+import { postCreditSale } from '../lib/firebase';
 import { useMemo, useState } from 'react';
 import type { Receipt } from '../lib/db';
 import type { ShopBrand } from '../lib/shopBrand';
@@ -313,6 +315,7 @@ export function PosReceiptsView({
             </div>
           )}
           <div style={{ borderTop: '2px solid #000', borderBottom: '1px dashed #aaa', padding: '5px 0', margin: '6px 0', fontSize: 10 }}>
+            {selected.payment && <div>{paymentText(selected.payment)}</div>}
             <div>Bill No : <b>{selected.receipt_no}</b></div>
             <div>Date    : {selected.date}</div>
             {selected.customerName && <div>Customer: {selected.customerName}</div>}
@@ -348,6 +351,15 @@ export function PosReceiptsView({
           </div>
         </div>
 
+        {selected.payment?.method === 'Khata' && (
+          <button type="button" className="pos-sub-btn outline" onClick={async () => {
+            if (!window.confirm('Check this bill in Khata and add the credit only if its original entry is missing?')) return;
+            try {
+              const balance = await postCreditSale(selected);
+              alert('Khata entry confirmed. Current balance ₹' + balance.toFixed(2));
+            } catch { alert('Could not verify this Khata entry. Check the connection and ledger.'); }
+          }}>Check Khata entry</button>
+        )}
         <div className="pos-sub-actions">
           <button
             type="button"
@@ -439,7 +451,7 @@ export function PosReceiptsView({
                 </span>
                 <div className="pos-prof-row-text">
                   <span className="pos-prof-row-label">
-                    {r.isShortBill ? 'S' : '#'}{r.receipt_no}
+                    {r.isShortBill ? 'S' : '#'}{r.receipt_no}{r.payment ? ' · ' + r.payment.method : ''}
                   </span>
                   <span className="pos-prof-row-val">
                     {r.date}{r.customerName ? ` • ${r.customerName}` : ''}

@@ -1,3 +1,6 @@
+import PaymentPanel from './PaymentPanel';
+import { paymentText, money, type Payment } from '../lib/payment';
+import { postCreditSale } from '../lib/firebase';
 import { categories, categoryFor } from '../lib/catalogCategories';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Fuse from 'fuse.js';
@@ -117,6 +120,7 @@ interface PosTabProps {
     total: number,
     customerName: string,
     customerPhone: string,
+    payment?: Payment,
   ) => Promise<Receipt>;
   onPrintBt: (receipt: Receipt) => void;
   onShareWhatsApp: (receipt: Receipt) => void;
@@ -405,7 +409,20 @@ export default function PosTab({
   };
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [removed, setRemoved] = useState<RemovedLine[]>([]);
+  const [collect, setCollect] = useState(false);
+  const [ledger, setLedger] = useState<number | 'pending' | 'failed'>('pending');
+  const saveLock = useRef(false);
+  const ledgerRequest = useRef(0);
+  const syncCredit = async (bill: Receipt) => {
+    const request = ++ledgerRequest.current;
+    setLedger('pending');
+    try {
+      const balance = await postCreditSale(bill);
+      if (request === ledgerRequest.current) setLedger(balance);
+    } catch { if (request === ledgerRequest.current) setLedger('failed'); }
+  };
   const closeCheckout = () => {
+    setCollect(false);
     setRemoved([]);
     setCheckoutOpen(false);
   };
@@ -1158,19 +1175,22 @@ export default function PosTab({
     });
   };
 
-  const handleCheckoutAndPrint = async () => {
-    if (cart.length === 0 || checkingOut) return;
+  const handleCheckoutAndPrint = async (payment?: Payment, name = customerName, phone = customerPhone) => {
+    if (!cart.length || checkingOut || saveLock.current) return;
     const invalidIds = cart.filter((c) => !Number.isFinite(c.qty) || c.qty <= 0).map((c) => c.id);
     if (invalidIds.length > 0) {
+      setCollect(false);
       setQtyErrorIds(new Set(invalidIds));
       return;
     }
     setQtyErrorIds(new Set());
+    saveLock.current = true;
     setCheckingOut(true);
     try {
-      const receipt = await onCheckoutBill(cart, totals.total, customerName, customerPhone);
-      if (btConnected) {
-        onPrintBt(receipt);
+      const receipt = await onCheckoutBill(cart, totals.total, name, phone, payment);
+      if (payment?.method === 'Khata') void syncCredit(receipt);
+      if (!payment && btConnected) {
+        try { onPrintBt(receipt); } catch { alert('Bill saved. Reprint from the receipt.'); }
       }
       setReceiptPreview(receipt);
       setCart([]);
@@ -1183,12 +1203,18 @@ export default function PosTab({
       console.error(err);
       alert('Checkout failed. Please try again.');
     } finally {
+      saveLock.current = false;
       setCheckingOut(false);
     }
   };
 
+  const dismissReceipt = () => {
+    if (receiptPreview?.payment?.method === 'Khata' && typeof ledger !== 'number' &&
+      !window.confirm('Ledger update unconfirmed. Use Check Khata entry in Receipts to retry. Close receipt?')) return;
+    setReceiptPreview(null);
+  };
   const receiptQrUrl = useMemo(() => {
-    if (!receiptPreview || !brand.upiId) return '';
+    if (!receiptPreview || receiptPreview.payment || !brand.upiId) return '';
     return qrDataUrl(
       upiPayLink(brand.upiId, brand.name, receiptPreview.total, `Bill ${receiptPreview.receipt_no}`),
       180,
@@ -1900,7 +1926,7 @@ export default function PosTab({
 
       {/* Checkout Sheet / View */}
       {checkoutOpen && (
-        <div className="pos-checkout-overlay ck-compact">
+        <div className={collect ? "pos-checkout-overlay ck-compact pay-open" : "pos-checkout-overlay ck-compact"}>
           <header className="pos-checkout-header">
             <div className="pos-checkout-header-left">
               <button
@@ -2146,8 +2172,18 @@ export default function PosTab({
                 <IconPrinter size={22} />
                 <span>{checkingOut ? 'Saving...' : 'Print Bill'}</span>
               </button>
+              <button className="pos-ck-print-btn collect" type="button"
+                disabled={checkingOut || !cart.length || !(totals.total > 0)}
+                onClick={() => {
+                  const bad = cart.filter(c => !(c.qty > 0) || !Number.isFinite(c.qty));
+                  if (bad.length) {setQtyErrorIds(new Set(bad.map(c => c.id))); return;}
+                  setCollect(true);
+                }}>Collect Payment</button>
             </div>
           </footer>
+          {collect && <PaymentPanel key={totals.total} total={totals.total} count={cart.length}
+            name={customerName} phone={customerPhone} shop={brand.name} upiId={brand.upiId}
+            busy={checkingOut} onClose={() => setCollect(false)} onConfirm={handleCheckoutAndPrint}/>}
         </div>
       )}
 
@@ -2745,18 +2781,19 @@ export default function PosTab({
 
       {/* Compact In-Mobile Print View + WhatsApp Share */}
       {receiptPreview && (
-        <div className="pos-modal-backdrop" onClick={() => setReceiptPreview(null)}>
+        <div className="pos-modal-backdrop" onClick={dismissReceipt}>
           <div className="pos-modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="pos-modal-head green rgvb-saved">
               <h3 className="pos-modal-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                 <IconCheckCircle size={18} />
-                <span role="status">Bill Saved · ₹{formatMoney(receiptPreview.total)}</span>
+                <span role="status">{!receiptPreview.payment ? 'Bill Saved' : receiptPreview.payment.method === 'Khata'
+                  ? (typeof ledger === 'number' ? 'Credit recorded' : 'Bill saved') : 'Payment recorded'} · ₹{formatMoney(receiptPreview.total)}</span>
               </h3>
               <button
                 type="button"
                 className="pos-modal-close"
                 aria-label="Close print view"
-                onClick={() => setReceiptPreview(null)}
+                onClick={dismissReceipt}
               >
                 ✕
               </button>
@@ -2813,6 +2850,15 @@ export default function PosTab({
                   <span>Rs.{receiptPreview.total.toFixed(2)}</span>
                 </div>
 
+                {receiptPreview.payment && <div className={'pay-receipt' + (receiptPreview.payment.credit ? ' due' : '')}>
+                  {paymentText(receiptPreview.payment)}
+                  {receiptPreview.payment.method === 'Khata' && (typeof ledger === 'number'
+                    ? <div>Outstanding balance {money(ledger)} · Payment due</div>
+                    : ledger === 'pending' ? <div>Updating Khata…</div>
+                    : <div role="alert">Bill saved. Khata update unconfirmed. Do not bill again.
+                      <button type="button" onClick={() => void syncCredit(receiptPreview)}>Retry ledger update</button>
+                    </div>)}
+                </div>}
                 {receiptQrUrl && (
                   <div style={{ textAlign: 'center', marginTop: 8 }}>
                     <img src={receiptQrUrl} alt="UPI QR" style={{ width: 124, height: 124, imageRendering: 'pixelated' }} />
@@ -2849,9 +2895,9 @@ export default function PosTab({
                 type="button"
                 className="pos-btn-muted"
                 style={{ minHeight: 40, borderRadius: 9999 }}
-                onClick={() => setReceiptPreview(null)}
+                onClick={dismissReceipt}
               >
-                Done
+                New Bill
               </button>
             </div>
           </div>

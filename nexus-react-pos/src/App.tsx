@@ -1,3 +1,4 @@
+import { paymentText } from './lib/payment';
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { useAuth } from "./contexts/AuthContext";
 import {
@@ -127,7 +128,7 @@ export default function App() {
     finally { setUdhaarBusy(false); }
   };
   const lastReceiptQr = useMemo(
-    () => (lastReceipt && brand.upiId ? qrDataUrl(upiLinkFor(lastReceipt), 240) : ''),
+    () => (lastReceipt && !lastReceipt.payment && brand.upiId ? qrDataUrl(upiLinkFor(lastReceipt), 240) : ''),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [lastReceipt, brand.upiId, brand.name],
   );
@@ -1306,7 +1307,8 @@ export default function App() {
     });
     text += `─────────────────\n`;
     text += `*TOTAL: ₹${r.total.toFixed(2)}*\n`;
-    if (brand.upiId) text += `Pay by UPI: ${brand.upiId}\n`;
+    if (r.payment) text += paymentText(r.payment) + '\n';
+    else if (brand.upiId) text += `Pay by UPI: ${brand.upiId}\n`;
     text += brand.footer;
     return text;
   };
@@ -1778,6 +1780,7 @@ export default function App() {
       str('='.repeat(W)); nl();
 
       // ── UPI QR (shop has a UPI ID) ─────────────────────────────
+      if (r.payment) { str(paymentText(r.payment)); nl(); }
       if (qrRaster) {
         b(0x1B, 0x61, 0x01);
         str(`Scan to pay Rs.${r.total.toFixed(2)}`); nl();
@@ -1855,8 +1858,8 @@ export default function App() {
       if ((window as any).AndroidBT) {
         (window as any).AndroidBT.printBillNative(JSON.stringify({
           ...receipt,
-          shop: { name: brand.name, tagline: brand.tagline, address: brand.address, phone: brand.phone, footer: brand.footer, logo: brand.logo },
-          upiQr: brand.upiId ? qrDataUrl(upiLinkFor(receipt), 260) : '',
+          shop: { name: brand.name, tagline: brand.tagline, address: brand.address, phone: brand.phone, footer: receipt.payment ? paymentText(receipt.payment) + " · " + brand.footer : brand.footer, logo: brand.logo },
+          upiQr: !receipt.payment && brand.upiId ? qrDataUrl(upiLinkFor(receipt), 260) : '',
         }));
         return;
       }
@@ -1909,7 +1912,7 @@ export default function App() {
 
       // UPI QR centred on the 576-dot paper
       let qrRaster: Uint8Array | undefined;
-      if (brand.upiId) {
+      if (!receipt.payment && brand.upiId) {
         const qr = qrCanvas(upiLinkFor(receipt), 260);
         const paper = document.createElement('canvas');
         paper.width = 576; paper.height = qr.height;
@@ -2517,9 +2520,9 @@ export default function App() {
                 }));
                 await refreshShop();
               }}
-              onCheckoutBill={async (items, total, cName, cPhone) => {
+              onCheckoutBill={async (items, total, cName, cPhone, payment) => {
                 const billNo = await getNextBillNumber();
-                const receipt = await saveSale(items, total, cName, cPhone, billNo);
+                const receipt = await saveSale(items, total, cName, cPhone, billNo, false, payment);
                 reduceStockFor(items);
                 setLastReceipt(receipt);
                 setIsShortBillMode(false);
@@ -4473,6 +4476,7 @@ export default function App() {
                   <span>TOTAL</span>
                   <span>Rs.{lastReceipt.total.toFixed(2)}</span>
                 </div>
+                {lastReceipt.payment && <div>{paymentText(lastReceipt.payment)}</div>}
                 {lastReceiptQr && (
                   <div style={{ textAlign: 'center', marginTop: '8px' }}>
                     <img src={lastReceiptQr} alt="UPI QR" style={{ width: 132, height: 132, imageRendering: 'pixelated' }} />
@@ -4510,7 +4514,7 @@ export default function App() {
                 >
                   📲 Share on WhatsApp
                 </button>
-                {isFirebaseReady && (udhaarDone?.bill === lastReceipt.receipt_no ? (
+                {isFirebaseReady && !lastReceipt.payment && (udhaarDone?.bill === lastReceipt.receipt_no ? (
                   <div style={{ textAlign: 'center', fontWeight: 700, color: '#DC2626', padding: '6px 0' }}>
                     📒 ₹{lastReceipt.total.toFixed(2)} added to {udhaarDone.who}'s udhaar
                   </div>
@@ -4623,7 +4627,8 @@ export default function App() {
               </div>
               <hr className="rp-divider" />
 
-              {lastReceiptQr && (
+              {lastReceipt.payment && <div>{paymentText(lastReceipt.payment)}</div>}
+                {lastReceiptQr && (
                 <div className="rp-qr">
                   <img src={lastReceiptQr} alt="" />
                   <div>Scan to pay Rs.{lastReceipt.total.toFixed(2)} · UPI: {brand.upiId}</div>
