@@ -242,12 +242,13 @@ const AutoGrowTextarea: React.FC<
 };
 
 // Capture the origin before React replaces ADD with the quantity control.
-function animateCartAdd(button: HTMLButtonElement) {
+function animateCartChange(button: HTMLButtonElement, action: 'add' | 'remove') {
   if (!button.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   const shell = button.closest('.pos-shell');
   const start = button.getBoundingClientRect();
   const photo = button.closest('.pos-card')?.querySelector<HTMLImageElement>('.pos-card-media img');
-  requestAnimationFrame(() => {
+  const removing = action === 'remove';
+  const fly = () => {
     const target = shell?.querySelector<HTMLElement>('.pos-basket');
     if (!target?.isConnected) return;
     const end = target.getBoundingClientRect();
@@ -263,7 +264,7 @@ function animateCartAdd(button: HTMLButtonElement) {
       image.src = photo.currentSrc;
       chip.append(image);
     } else {
-      chip.textContent = '+';
+      chip.textContent = removing ? '−' : '+';
     }
     // Use viewport coordinates outside the transformed cart button.
     document.body.append(chip);
@@ -271,22 +272,29 @@ function animateCartAdd(button: HTMLButtonElement) {
       { transform: 'scale(.65)' },
       { transform: `translate(${dx * .45}px, ${dy * .45 - 36}px) scale(1)`, offset: .45 },
       { transform: `translate(${dx}px, ${dy}px) scale(.35)`, opacity: 0 },
-    ], { duration: 340, easing: 'ease-in-out' });
+    ], {
+      duration: removing ? 225 : 340,
+      direction: removing ? 'reverse' : 'normal',
+      easing: 'ease-in-out',
+    });
     flight.oncancel = () => chip.remove();
     flight.onfinish = () => {
       chip.remove();
-      if (!target.isConnected) return;
+      if (removing || !target.isConnected) return;
       // Settle once, even when several products arrive in quick succession.
       target.getAnimations().forEach((animation) => animation.cancel());
       target.animate([
         { transform: 'none' },
         { transform: 'translateY(2px) scale(1.08, .9)' },
-        { transform: 'translateY(-4px) rotate(-7deg)' },
-        { transform: 'rotate(3deg)' },
+        { transform: 'translateY(-5px) rotate(-7deg)' },
+        { transform: 'translateY(1px) rotate(3deg)' },
         { transform: 'none' },
-      ], { duration: 280, easing: 'ease-out' });
+      ], { duration: 310, easing: 'ease-out' });
     };
-  });
+  };
+  // Capture the basket before the last removal unmounts it. First adds need a render.
+  if (removing) fly();
+  else requestAnimationFrame(fly);
 }
 
 type RemovedLine = { line: CartItem; index: number };
@@ -441,6 +449,7 @@ export default function PosTab({
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
   const [receiptPreview, setReceiptPreview] = useState<Receipt | null>(null);
+  const [freshReceipt, setFreshReceipt] = useState(false);
   const [checkingOut, setCheckingOut] = useState(false);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
   const [qtyTextDrafts, setQtyTextDrafts] = useState<Record<string, string>>({});
@@ -1198,6 +1207,7 @@ export default function PosTab({
       if (!payment && btConnected) {
         try { onPrintBt(receipt); } catch { alert('Bill saved. Reprint from the receipt.'); }
       }
+      setFreshReceipt(true);
       setReceiptPreview(receipt);
       setCart([]);
       setCustomerName('');
@@ -1217,6 +1227,7 @@ export default function PosTab({
   const dismissReceipt = () => {
     if (receiptPreview?.payment?.method === 'Khata' && typeof ledger !== 'number' &&
       !window.confirm('Ledger update unconfirmed. Use Check Khata entry in Receipts to retry. Close receipt?')) return;
+    setFreshReceipt(false);
     setReceiptPreview(null);
   };
   const receiptQrUrl = useMemo(() => {
@@ -1309,7 +1320,7 @@ export default function PosTab({
                 aria-label={`Add ${name}`}
                 onClick={(event) => {
                   updateCartQty(item, 1);
-                  animateCartAdd(event.currentTarget);
+                  animateCartChange(event.currentTarget, 'add');
                 }}
               >
                 ADD
@@ -1320,7 +1331,10 @@ export default function PosTab({
                   type="button"
                   className="pos-cell-step-btn"
                   aria-label={`Decrease ${name}`}
-                  onClick={() => updateCartQty(item, -1)}
+                  onClick={(event) => {
+                    updateCartQty(item, -1);
+                    animateCartChange(event.currentTarget, 'remove');
+                  }}
                 >
                   −
                 </button>
@@ -1340,7 +1354,7 @@ export default function PosTab({
                   aria-label={`Increase ${name}`}
                   onClick={(event) => {
                     updateCartQty(item, 1);
-                    animateCartAdd(event.currentTarget);
+                    animateCartChange(event.currentTarget, 'add');
                   }}
                 >
                   +
@@ -2790,7 +2804,14 @@ export default function PosTab({
           <div className="pos-modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="pos-modal-head green rgvb-saved">
               <h3 className="pos-modal-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <IconCheckCircle size={18} />
+                <span className="pos-save-icon" aria-hidden="true">
+                  {freshReceipt && (
+                    <span className="pos-mini-printer">
+                      <span className="pos-mini-slip" />
+                    </span>
+                  )}
+                  <IconCheckCircle size={18} />
+                </span>
                 <span role="status">{!receiptPreview.payment ? 'Bill Saved' : receiptPreview.payment.method === 'Khata'
                   ? (typeof ledger === 'number' ? 'Credit recorded' : 'Bill saved') : 'Payment recorded'} · ₹{formatMoney(receiptPreview.total)}</span>
               </h3>

@@ -1720,13 +1720,13 @@
   z-index: 30;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
+  gap: 11px;
+  padding: 6px 11px;
   border-radius: 9999px;
   background: linear-gradient(135deg, #059669 0%, #047857 100%);
   color: var(--pos-on-secondary);
   border: 1px solid rgba(255, 255, 255, 0.22);
-  box-shadow: 0 12px 28px rgba(5, 150, 105, 0.36);
+  box-shadow: 0 6px 18px #026f502e, inset 0 1px 1px #ffffff38;
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
@@ -1734,7 +1734,7 @@
 }
 
 .pos-view-cart-pill:hover {
-  box-shadow: 0 14px 32px rgba(5, 150, 105, 0.44);
+  box-shadow: 0 8px 22px #026f503d;
   transform: translateX(-50%) translateY(-1px);
 }
 
@@ -1744,8 +1744,8 @@
 
 .pos-basket {
   position: relative;
-  flex: 0 0 48px;
-  height: 32px;
+  flex: 0 0 56px;
+  height: 37px;
   pointer-events: none;
   transform-origin: 50% 95%;
   filter: drop-shadow(0 2px 2px #01245770);
@@ -1763,14 +1763,14 @@
 
 .pos-basket-load {
   position: absolute;
-  inset: -5px 0 auto;
+  inset: -6px 0 auto;
   display: flex;
   justify-content: center;
 }
 
 .pos-basket-pack {
-  width: 16px;
-  height: 21px;
+  width: 19px;
+  height: 24px;
   margin: 0 -2px;
   border-radius: 3px;
   background: linear-gradient(105deg, #ffa212, #fff17a 45%, #ff9c05);
@@ -1798,7 +1798,7 @@
 
 .pos-basket-front {
   position: absolute;
-  inset: 9px 1px 0;
+  inset: 11px 1px 0;
   background: linear-gradient(100deg, #1441cc, #579cff 17%, #1d60f7 48%, #0630bb 86%, #021773);
   clip-path: polygon(0 0, 100% 0, 91% 94%, 84% 100%, 16% 100%, 9% 94%);
   box-shadow: inset 0 -3px 3px #03186c66;
@@ -1810,7 +1810,7 @@
   inset: 6px 0 auto 50%;
   margin-left: -1.5px;
   width: 3px;
-  height: 11px;
+  height: 14px;
   border-radius: 4px;
   background: #052476;
   box-shadow: -12px 0 #052476, -6px 0 #052476, 6px 0 #052476, 12px 0 #052476;
@@ -1818,7 +1818,7 @@
 
 .pos-basket-rim {
   position: absolute;
-  inset: 7px 0 auto;
+  inset: 9px 0 auto;
   height: 6px;
   border-radius: 4px;
   background: linear-gradient(#a3e3ff, #358bff 35%, #002da7);
@@ -1830,9 +1830,10 @@
   position: absolute;
   top: 1px;
   width: 5px;
-  height: 14px;
+  height: 16px;
   border-radius: 5px;
-  background: linear-gradient(95deg, #ff9800, #fff583, #ffbc00);
+  background: radial-gradient(circle at 50% 17%, #fffad6 1px, transparent 2px),
+    linear-gradient(95deg, #ef8700, #fff583 36%, #ffbc00 73%, #bf6800);
   box-shadow: 0 2px 1px #02166566;
 }
 
@@ -5354,6 +5355,84 @@
   65% { transform: scale(1.25); }
   to { transform: none; opacity: 1; }
 }
+/* The slip is decorative. The saved status and close control stay available. */
+.pos-save-icon {
+  position: relative;
+  flex: 0 0 24px;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.pos-mini-printer { display: none; }
+
+@media screen and (prefers-reduced-motion: no-preference) {
+  .pos-mini-printer {
+    display: block;
+    position: absolute;
+    bottom: -3px;
+    width: 28px;
+    height: 19px;
+    border-radius: 6px 6px 4px 4px;
+    background: linear-gradient(#afdaff, #488dff 26%, #2359db 32%, #11369d 88%, #081e6a);
+    box-shadow: inset 1px 0 2px #ffffff88, 0 3px 4px #00214752;
+    animation: posPrinterPop 820ms ease-out both;
+  }
+
+  .pos-mini-printer::before {
+    content: '';
+    position: absolute;
+    inset: 3px 3px auto;
+    height: 4px;
+    border-radius: 3px;
+    background: #0a1c4e;
+    box-shadow: 0 1px #79bcff;
+  }
+
+  .pos-mini-printer::after {
+    content: '';
+    position: absolute;
+    right: 4px;
+    bottom: 4px;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: #95ffbb;
+    box-shadow: 0 0 4px #36ff97;
+  }
+
+  .pos-mini-slip {
+    position: absolute;
+    bottom: 14px;
+    left: 5px;
+    width: 18px;
+    height: 17px;
+    border: 3px solid white;
+    background: repeating-linear-gradient(#7695b1 0 1px, white 1px 4px);
+    box-shadow: 0 1px 3px #05235942;
+    transform-origin: bottom;
+    animation: posFeedSlip 390ms 125ms ease-out both;
+  }
+
+  .rgvb-saved .pos-save-icon .pos-mini-printer + svg {
+    animation: posSavedTick 310ms 570ms ease-out both;
+  }
+}
+
+@keyframes posPrinterPop {
+  0%, 100% { transform: translateY(3px) scale(.64); opacity: 0; }
+  20%, 70% { transform: none; opacity: 1; }
+}
+@keyframes posFeedSlip {
+  from { transform: scaleY(0); }
+  to { transform: scaleY(1); }
+}
+@keyframes posSavedTick {
+  from { transform: scale(.5); opacity: 0; }
+  65% { transform: scale(1.18); opacity: 1; }
+  to { transform: none; opacity: 1; }
+}
+
 @keyframes rgvbSaving { to { background-position: -200% 0; } }
 @media screen and (prefers-reduced-motion: no-preference) {
   .rgvb-hints span { animation: rgvbHint 12s infinite; }
@@ -5374,7 +5453,8 @@
 .pos-shell .pos-pill-text { flex-shrink: 0; max-width: 48vw; }
 .pos-shell .pos-pill-sub { white-space: normal; }
 @media (max-width: 360px) {
-  .pos-shell .pos-basket { flex-basis: 42px; }
+  .pos-shell .pos-view-cart-pill { gap: 7px; padding-inline: 8px; }
+  .pos-shell .pos-basket { flex-basis: 49px; }
 }
 
 
