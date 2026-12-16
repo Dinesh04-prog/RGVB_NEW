@@ -1,3 +1,4 @@
+import type { Payment } from './payment';
 import localforage from 'localforage';
 import { uploadSales, downloadSales, saleDocId, claimDeviceLetter, getActiveShopId } from './firebase';
 
@@ -15,6 +16,7 @@ export interface CartItem {
 }
 
 export interface Receipt {
+  payment?: Payment;
   receipt_no: string;
   date: string;
   items: CartItem[];
@@ -33,10 +35,10 @@ if (typeof window !== 'undefined') {
 }
 
 // Save a sale locally
-export const saveSale = async (items: CartItem[], total: number, customerName?: string, customerPhone?: string, receipt_no?: string, isShortBill?: boolean): Promise<Receipt> => {
+export const saveSale = async (items: CartItem[], total: number, customerName?: string, customerPhone?: string, receipt_no?: string, isShortBill?: boolean, payment?: Payment): Promise<Receipt> => {
   const final_receipt_no = receipt_no || `AA-${new Date().toISOString().replace(/\D/g, '').slice(0, 8)}`;
 
-  const receipt: Receipt = { receipt_no: final_receipt_no, date: new Date().toLocaleString(), items, total, customerName, customerPhone, isShortBill };
+  const receipt: Receipt = { receipt_no: final_receipt_no, date: new Date().toLocaleString(), items, total, customerName, customerPhone, isShortBill, ...(payment ? { payment } : {}) };
   
   try {
     const existingSales: Receipt[] = await localforage.getItem('sales') || [];

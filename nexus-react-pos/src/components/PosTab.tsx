@@ -1,3 +1,8 @@
+import PaymentMotion from './PaymentMotion';
+import PaymentPanel from './PaymentPanel';
+import { paymentText, money, type Payment } from '../lib/payment';
+import { postCreditSale } from '../lib/firebase';
+import { categories, categoryFor } from '../lib/catalogCategories';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Fuse from 'fuse.js';
 import localforage from 'localforage';
@@ -116,6 +121,7 @@ interface PosTabProps {
     total: number,
     customerName: string,
     customerPhone: string,
+    payment?: Payment,
   ) => Promise<Receipt>;
   onPrintBt: (receipt: Receipt) => void;
   onShareWhatsApp: (receipt: Receipt) => void;
@@ -236,6 +242,131 @@ const AutoGrowTextarea: React.FC<
   );
 };
 
+// Capture the origin before React replaces ADD with the quantity control.
+function animateCartChange(button: HTMLButtonElement, action: 'add' | 'remove') {
+  if (!button.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const shell = button.closest('.pos-shell');
+  const start = button.getBoundingClientRect();
+  const photo = button.closest('.pos-card')?.querySelector<HTMLImageElement>('.pos-card-media img');
+  const removing = action === 'remove';
+  const fly = () => {
+    const target = shell?.querySelector<HTMLElement>('.pos-basket');
+    if (!target?.isConnected) return;
+    const end = target.getBoundingClientRect();
+    const dx = end.left + end.width / 2 - start.left - start.width / 2;
+    const dy = end.top + end.height * .25 - start.top - start.height / 2;
+    const chip = document.createElement('span');
+    chip.className = 'pos-flight';
+    chip.setAttribute('aria-hidden', 'true');
+    chip.style.left = start.left + start.width / 2 - 16 + 'px';
+    chip.style.top = start.top + start.height / 2 - 16 + 'px';
+    if (photo?.naturalWidth) {
+      const image = new Image();
+      image.src = photo.currentSrc;
+      chip.append(image);
+    } else {
+      chip.textContent = removing ? '−' : '+';
+    }
+    // Use viewport coordinates outside the transformed cart button.
+    document.body.append(chip);
+    const flight = chip.animate([
+      { transform: 'scale(.65)' },
+      { transform: `translate(${dx * .45}px, ${dy * .45 - 36}px) scale(1)`, offset: .45 },
+      { transform: `translate(${dx}px, ${dy}px) scale(.35)`, opacity: 0 },
+    ], {
+      duration: removing ? 225 : 340,
+      direction: removing ? 'reverse' : 'normal',
+      easing: 'ease-in-out',
+    });
+    flight.oncancel = () => chip.remove();
+    flight.onfinish = () => {
+      chip.remove();
+      if (removing || !target.isConnected) return;
+      // Settle once, even when several products arrive in quick succession.
+      target.getAnimations().forEach((animation) => animation.cancel());
+      target.animate([
+        { transform: 'none' },
+        { transform: 'translateY(2px) scale(1.08, .9)' },
+        { transform: 'translateY(-5px) rotate(-7deg)' },
+        { transform: 'translateY(1px) rotate(3deg)' },
+        { transform: 'none' },
+      ], { duration: 310, easing: 'ease-out' });
+    };
+  };
+  // Capture the basket before the last removal unmounts it. First adds need a render.
+  if (removing) fly();
+  else requestAnimationFrame(fly);
+}
+
+type RemovedLine = { line: CartItem; index: number };
+
+function CheckoutLine({ line, onRemove, children }: {
+  line: CartItem;
+  onRemove: () => void;
+  children: React.ReactNode;
+}) {
+  const row = useRef<HTMLDivElement>(null);
+  const gesture = useRef<{ x: number; y: number } | null>(null);
+  const previous = useRef({ qty: line.qty, total: line.total });
+  useLayoutEffect(() => {
+    const old = previous.current;
+    previous.current = { qty: line.qty, total: line.total };
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    for (const [changed, selector] of [
+      [old.qty !== line.qty, '.pos-ck-qty-input'],
+      [old.total !== line.total, '.pos-ck-num-box.total'],
+    ] as const) {
+      const field = row.current?.querySelector(selector);
+      if (changed && field && !field.matches(':focus-within')) {
+        field.animate?.([{ transform: 'scale(.94)' }, { transform: 'scale(1.05)' }, { transform: 'none' }], 195);
+      }
+    }
+  }, [line.qty, line.total]);
+
+  const reset = () => {
+    gesture.current = null;
+    row.current?.style.removeProperty('transform');
+    row.current?.classList.remove('swiping');
+  };
+
+  return (
+    <div className="ck-swipe">
+      <div className="ck-swipe-hint" aria-hidden="true"><IconTrash size={20} /></div>
+      <div ref={row} className="pos-ck-card"
+        onTouchStart={(e) => {
+          reset();
+          if (e.touches.length !== 1 || (e.target as Element).closest('button,select,input:focus,textarea:focus')) return;
+          const touch = e.touches[0];
+          gesture.current = { x: touch.clientX, y: touch.clientY };
+        }}
+        onTouchMove={(e) => {
+          const start = gesture.current;
+          if (!start || e.touches.length !== 1) return reset();
+          const dx = start.x - e.touches[0].clientX;
+          const dy = Math.abs(start.y - e.touches[0].clientY);
+          if (dy > 10 && dy > dx) return reset();
+          if (dx < 8 && !e.currentTarget.classList.contains('swiping')) return;
+          e.currentTarget.classList.add('swiping');
+          e.currentTarget.style.transform = `translateX(-${Math.max(0, Math.min(dx, 104))}px)`;
+        }}
+        onTouchCancel={reset}
+        onTouchEnd={(e) => {
+          const start = gesture.current;
+          const touch = e.changedTouches[0];
+          const dx = start ? start.x - touch.clientX : 0;
+          const dy = start ? Math.abs(start.y - touch.clientY) : 0;
+          if (dx >= 80 && dx > dy * 2 && e.currentTarget.classList.contains('swiping')) {
+            onRemove();
+          }
+          reset();
+        }}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
 export default function PosTab({
   inventory,
   fuse,
@@ -276,7 +407,40 @@ export default function PosTab({
   const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
   const [mobileFrame, setMobileFrame] = useState(false);
   const [subTab, setSubTab] = useState<PosBottomTab>('billing');
+  const catalogRef = useRef<HTMLElement>(null);
+  const scrollAnchor = useRef(0);
+  const [compact, setCompact] = useState(false);
+  const handleCatalogScroll = (event: React.UIEvent<HTMLElement>) => {
+    const y = Math.max(0, event.currentTarget.scrollTop);
+    if (y <= 8 || y < scrollAnchor.current - 24) {
+      setCompact(false);
+      scrollAnchor.current = y;
+    } else if (y > scrollAnchor.current + 24) {
+      if (y > 84 && event.currentTarget.scrollHeight - event.currentTarget.clientHeight > 200) {
+        setCompact(true);
+      }
+      scrollAnchor.current = y;
+    }
+  };
   const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [removed, setRemoved] = useState<RemovedLine[]>([]);
+  const [collect, setCollect] = useState(false);
+  const [ledger, setLedger] = useState<number | 'pending' | 'failed'>('pending');
+  const saveLock = useRef(false);
+  const ledgerRequest = useRef(0);
+  const syncCredit = async (bill: Receipt) => {
+    const request = ++ledgerRequest.current;
+    setLedger('pending');
+    try {
+      const balance = await postCreditSale(bill);
+      if (request === ledgerRequest.current) setLedger(balance);
+    } catch { if (request === ledgerRequest.current) setLedger('failed'); }
+  };
+  const closeCheckout = () => {
+    setCollect(false);
+    setRemoved([]);
+    setCheckoutOpen(false);
+  };
   const [profileOpen, setProfileOpen] = useState(false);
   const [reportsOpen, setReportsOpen] = useState(false);
   const [customerModalOpen, setCustomerModalOpen] = useState(false);
@@ -286,6 +450,7 @@ export default function PosTab({
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
   const [receiptPreview, setReceiptPreview] = useState<Receipt | null>(null);
+  const [freshReceipt, setFreshReceipt] = useState(false);
   const [checkingOut, setCheckingOut] = useState(false);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
   const [qtyTextDrafts, setQtyTextDrafts] = useState<Record<string, string>>({});
@@ -418,7 +583,17 @@ export default function PosTab({
   }, [cart]);
 
   // Search pipeline matching App.tsx's billing search (search_key, barcode, Hinglish->Marathi, Fuse)
-  const filteredProducts = useMemo(() => {
+  const [category, setCategory] = useState(0);
+  useLayoutEffect(() => {
+    scrollAnchor.current = 0;
+    setCompact(false);
+    if (catalogRef.current) catalogRef.current.scrollTop = 0;
+  }, [category, searchQuery, subTab]);
+  const categoryIndex = useMemo(
+    () => new Map(inventory.map(item => [item.id, categoryFor(item)] as const)),
+    [inventory],
+  );
+  const searchResults = useMemo(() => {
     const raw = searchQuery.trim();
     if (!raw) {
       return [...inventory].sort((a, b) => {
@@ -561,6 +736,13 @@ export default function PosTab({
     }
     return merged;
   }, [searchQuery, inventory, fuse, brandIndex, cartById, favoriteIds]);
+
+  const filteredProducts = useMemo(
+    () => subTab === 'billing' && category
+      ? searchResults.filter(item => categoryIndex.get(item.id) === category)
+      : searchResults,
+    [categoryIndex, category, searchResults, subTab],
+  );
 
   const displayedProducts = useMemo(
     () => filteredProducts.slice(0, visibleLimit),
@@ -935,7 +1117,7 @@ export default function PosTab({
     setCart([]);
     setCustomerName('');
     setCustomerPhone('');
-    setCheckoutOpen(false);
+    closeCheckout();
   };
 
   const handleResumeBill = async (id: string, nowMs: number) => {
@@ -969,37 +1151,88 @@ export default function PosTab({
     await localforage.setItem('pos_held_bills', updated);
   };
 
-  const handleCheckoutAndPrint = async () => {
-    if (cart.length === 0 || checkingOut) return;
+  const lastRemoved = removed[removed.length - 1];
+  const listRef = useRef<HTMLDivElement>(null);
+  const oldPositions = useRef<number[]>([]);
+  const rememberPositions = () => {
+    oldPositions.current = Array.from(listRef.current?.children ?? [], el => el.getBoundingClientRect().top);
+  };
+  useLayoutEffect(() => {
+    const before = oldPositions.current;
+    oldPositions.current = [];
+    if (!before.length || !listRef.current || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const rows = Array.from(listRef.current.children);
+    const deltas = rows.map((el, i) => (before[i] ?? 0) - el.getBoundingClientRect().top);
+    rows.forEach((el, i) => {
+      if (i < before.length && deltas[i]) el.animate?.(
+        [{ transform: `translateY(${deltas[i]}px)` }, { transform: 'none' }], 160,
+      );
+    });
+  }, [cart.length]);
+
+  const removeLine = (line: CartItem, index: number) => {
+    if (checkingOut) return;
+    rememberPositions();
+    oldPositions.current.splice(index, 1);
+    setRemoved(prev => [...prev, { line, index }]);
+    clearQtyDraftAndError(line.id);
+    setCart(prev => prev.filter(c => c.id !== line.id));
+  };
+
+  const undoRemoval = () => {
+    if (!lastRemoved || checkingOut) return;
+    const { line, index } = lastRemoved;
+    setRemoved(prev => prev.slice(0, -1));
+    setCart(prev => {
+      if (prev.some(item => item.id === line.id)) return prev;
+      const next = [...prev];
+      next.splice(index, 0, line);
+      return next;
+    });
+  };
+
+  const handleCheckoutAndPrint = async (payment?: Payment, name = customerName, phone = customerPhone) => {
+    if (!cart.length || checkingOut || saveLock.current) return;
     const invalidIds = cart.filter((c) => !Number.isFinite(c.qty) || c.qty <= 0).map((c) => c.id);
     if (invalidIds.length > 0) {
+      setCollect(false);
       setQtyErrorIds(new Set(invalidIds));
       return;
     }
     setQtyErrorIds(new Set());
+    saveLock.current = true;
     setCheckingOut(true);
     try {
-      const receipt = await onCheckoutBill(cart, totals.total, customerName, customerPhone);
-      if (btConnected) {
-        onPrintBt(receipt);
+      const receipt = await onCheckoutBill(cart, totals.total, name, phone, payment);
+      if (payment?.method === 'Khata') void syncCredit(receipt);
+      if (!payment && btConnected) {
+        try { onPrintBt(receipt); } catch { alert('Bill saved. Reprint from the receipt.'); }
       }
+      setFreshReceipt(true);
       setReceiptPreview(receipt);
       setCart([]);
       setCustomerName('');
       setCustomerPhone('');
       setQtyTextDrafts({});
-      setCheckoutOpen(false);
+      closeCheckout();
       refreshTodayStats();
     } catch (err) {
       console.error(err);
       alert('Checkout failed. Please try again.');
     } finally {
+      saveLock.current = false;
       setCheckingOut(false);
     }
   };
 
+  const dismissReceipt = () => {
+    if (receiptPreview?.payment?.method === 'Khata' && typeof ledger !== 'number' &&
+      !window.confirm('Ledger update unconfirmed. Use Check Khata entry in Receipts to retry. Close receipt?')) return;
+    setFreshReceipt(false);
+    setReceiptPreview(null);
+  };
   const receiptQrUrl = useMemo(() => {
-    if (!receiptPreview || !brand.upiId) return '';
+    if (!receiptPreview || receiptPreview.payment || !brand.upiId) return '';
     return qrDataUrl(
       upiPayLink(brand.upiId, brand.name, receiptPreview.total, `Bill ${receiptPreview.receipt_no}`),
       180,
@@ -1086,7 +1319,10 @@ export default function PosTab({
                 type="button"
                 className="pos-card-add-btn"
                 aria-label={`Add ${name}`}
-                onClick={() => updateCartQty(item, 1)}
+                onClick={(event) => {
+                  updateCartQty(item, 1);
+                  animateCartChange(event.currentTarget, 'add');
+                }}
               >
                 ADD
               </button>
@@ -1096,7 +1332,10 @@ export default function PosTab({
                   type="button"
                   className="pos-cell-step-btn"
                   aria-label={`Decrease ${name}`}
-                  onClick={() => updateCartQty(item, -1)}
+                  onClick={(event) => {
+                    updateCartQty(item, -1);
+                    animateCartChange(event.currentTarget, 'remove');
+                  }}
                 >
                   −
                 </button>
@@ -1114,7 +1353,10 @@ export default function PosTab({
                   type="button"
                   className="pos-cell-step-btn"
                   aria-label={`Increase ${name}`}
-                  onClick={() => updateCartQty(item, 1)}
+                  onClick={(event) => {
+                    updateCartQty(item, 1);
+                    animateCartChange(event.currentTarget, 'add');
+                  }}
                 >
                   +
                 </button>
@@ -1174,7 +1416,8 @@ export default function PosTab({
   };
 
   return (
-    <div className={`pos-shell${mobileFrame ? ' pos-mobile-frame' : ''}`}>
+    <div data-catalog={subTab === 'billing' || undefined} data-compact={compact || undefined}
+      className={`pos-shell${mobileFrame ? ' pos-mobile-frame' : ''}`}>
       {/* Blue Top Header with Search, Barcode & Profile */}
       <header className="pos-header">
         <div className="pos-header-top">
@@ -1265,12 +1508,13 @@ export default function PosTab({
                 type="text"
                 inputMode="search"
                 className="pos-search-input"
+                aria-label={subTab === 'billing' ? 'Search item, brand, SKU or barcode' : undefined}
                 placeholder={
                   subTab === 'receipts'
                     ? 'Search bill #, customer name or phone...'
                     : subTab === 'customers'
                       ? 'Search customer name or phone...'
-                      : 'Search item, brand, SKU or barcode...'
+                      : subTab === 'billing' ? ' ' : 'Search item, brand, SKU or barcode...'
                 }
                 value={searchQuery}
                 onChange={(e) => {
@@ -1311,6 +1555,13 @@ export default function PosTab({
                 >
                   <IconX size={15} />
                 </button>
+              )}
+              {subTab === 'billing' && (
+                <span className="rgvb-hints" aria-hidden="true">
+                  <span>Search item, brand or barcode</span>
+                  <span>Search by SKU or product name</span>
+                  <span>मराठी किंवा इंग्रजीत शोधा</span>
+                </span>
               )}
             </label>
             {(subTab === 'billing' || subTab === 'inventory') && (
@@ -1389,7 +1640,8 @@ export default function PosTab({
       {toastMessage && <div className="pos-toast">{toastMessage}</div>}
 
       {/* Main Content */}
-      <main className="pos-main">
+      <main className="pos-main" ref={catalogRef}
+        onScroll={subTab === 'billing' ? handleCatalogScroll : undefined}>
         {subTab === 'billing' && (
           <>
             <div className="pos-catalog-header">
@@ -1417,7 +1669,40 @@ export default function PosTab({
               </div>
             </div>
 
-        {displayedProducts.length === 0 ? (
+            <div className="rgvb-categories" role="group" aria-label="उत्पादन प्रकार">
+              {categories.map((label, id) => (
+                <button
+                  type="button"
+                  key={label}
+                  aria-pressed={category === id}
+                  onClick={(event) => {
+                    setCategory(id);
+                    setVisibleLimit(PAGE_SIZE);
+                    event.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                  }}
+                >
+                  <span aria-hidden="true" style={id > 0 && id < 10 ? {
+                    backgroundPosition: `${((id - 1) % 3) * 50}% ${Math.floor((id - 1) / 3) * 50}%`,
+                  } : undefined}>
+                    {id === 0 ? (
+                      <svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                        <path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z" />
+                      </svg>
+                    ) : id === 10 ? '•••' : null}
+                  </span>
+                  {label}
+                </button>
+              ))}
+            </div>
+        {displayedProducts.length === 0 && category !== 0 ? (
+          <div className="pos-empty-state">
+            <p>या प्रकारात उत्पादने सापडली नाहीत.</p>
+            <button type="button" className="pos-btn-primary-green"
+              onClick={() => { setCategory(0); setVisibleLimit(PAGE_SIZE); }}>
+              सर्व प्रकार पहा
+            </button>
+          </div>
+        ) : displayedProducts.length === 0 ? (
           <div className="pos-empty-state">
             <div>
               {searchQuery.trim()
@@ -1578,27 +1863,26 @@ export default function PosTab({
           className="pos-view-cart-pill"
           onClick={() => setCheckoutOpen(true)}
         >
-          <div className="pos-pill-thumbs">
-            {cart.slice(0, 2).map((c) => {
-              const inv = inventoryMap.get(c.id);
-              const imgSrc = cardDrafts[c.id]?.image ?? inv?.image;
-              const hasImg = !!imgSrc && !brokenImages[c.id];
-              const names = inv ? itemNameFields(inv) : { eng: c.name, marathi: c.name };
-              return (
-                <div key={c.id} className="pos-pill-thumb">
-                  {hasImg ? (
-                    <img src={imgSrc} alt="" />
-                  ) : (
-                    <span>{placeholderText(names.eng, names.marathi)}</span>
-                  )}
-                </div>
-              );
-            })}
-          </div>
+          <span className="pos-basket" aria-hidden="true">
+            <span className="pos-basket-load">
+              {cart.slice(-3).map(({ id }) => {
+                const photo = cardDrafts[id]?.image ?? inventoryMap.get(id)?.image;
+                return (
+                  <span key={id} className="pos-basket-pack">
+                    {photo && !brokenImages[id] && (
+                      <img key={photo} src={photo} alt="" onError={(event) => { event.currentTarget.hidden = true; }} />
+                    )}
+                  </span>
+                );
+              })}
+            </span>
+            <span className="pos-basket-front" />
+            <span className="pos-basket-rim" />
+          </span>
           <div className="pos-pill-text">
             <span className="pos-pill-title">View cart</span>
-            <span className="pos-pill-sub">
-              {cart.length} {cart.length === 1 ? 'item' : 'items'}
+            <span className="pos-pill-sub" aria-live="polite" aria-atomic="true">
+              {cart.length} {cart.length === 1 ? 'item' : 'items'} · ₹{formatMoney(totals.total)}
             </span>
           </div>
           <div className="pos-pill-arrow" aria-hidden="true">
@@ -1614,7 +1898,7 @@ export default function PosTab({
           className={`pos-nav-item ${subTab === 'billing' ? 'active' : ''}`}
           onClick={() => {
             setSubTab('billing');
-            setCheckoutOpen(false);
+            closeCheckout();
           }}
         >
           <IconBilling size={20} />
@@ -1625,7 +1909,7 @@ export default function PosTab({
           type="button"
           className={`pos-nav-item ${subTab === 'inventory' ? 'active' : ''}`}
           onClick={() => {
-            setCheckoutOpen(false);
+            closeCheckout();
             setSubTab('inventory');
           }}
         >
@@ -1638,7 +1922,7 @@ export default function PosTab({
           className={`pos-nav-item ${subTab === 'receipts' ? 'active' : ''}`}
           onClick={() => {
             refreshTodayStats();
-            setCheckoutOpen(false);
+            closeCheckout();
             setSubTab('receipts');
           }}
         >
@@ -1651,7 +1935,7 @@ export default function PosTab({
           className={`pos-nav-item ${subTab === 'customers' ? 'active' : ''}`}
           onClick={() => {
             refreshTodayStats();
-            setCheckoutOpen(false);
+            closeCheckout();
             setSubTab('customers');
           }}
         >
@@ -1662,14 +1946,14 @@ export default function PosTab({
 
       {/* Checkout Sheet / View */}
       {checkoutOpen && (
-        <div className="pos-checkout-overlay">
+        <div className={collect ? "pos-checkout-overlay ck-compact pay-open" : "pos-checkout-overlay ck-compact"}>
           <header className="pos-checkout-header">
             <div className="pos-checkout-header-left">
               <button
                 type="button"
                 className="pos-icon-circle-btn"
                 aria-label="Back to catalog"
-                onClick={() => setCheckoutOpen(false)}
+                onClick={closeCheckout}
               >
                 <IconArrowLeft size={20} />
               </button>
@@ -1681,7 +1965,8 @@ export default function PosTab({
                 type="button"
                 className="pos-clear-cart-btn"
                 onClick={() => {
-                  if (!window.confirm('Clear all items from the cart?')) return;
+                  if (checkingOut || !window.confirm('Clear all items from the cart?')) return;
+                  setRemoved([]);
                   setCart([]);
                   setQtyTextDrafts({});
                   setQtyErrorIds(new Set());
@@ -1710,13 +1995,13 @@ export default function PosTab({
                 <button
                   type="button"
                   className="pos-ck-continue-btn"
-                  onClick={() => setCheckoutOpen(false)}
+                  onClick={closeCheckout}
                 >
                   Continue Billing
                 </button>
               </div>
             ) : (
-              <div className="pos-ck-list">
+              <div className="pos-ck-list" ref={listRef}>
                 {cart.map((entry, idx) => {
                   const item = inventoryMap.get(entry.id);
                   const effRate = Number((entry.rate * (entry.multiplier || 1)).toFixed(2));
@@ -1731,177 +2016,146 @@ export default function PosTab({
                     : { eng: entry.name, marathi: entry.name };
 
                   return (
-                    <div key={entry.id} className="pos-ck-card">
-                      {/* Header: Photo (#idx) + 2-line Name & Rate + Remove */}
-                      <div className="pos-ck-top-row">
-                        <label
-                          className="pos-ck-thumb"
-                          title="Tap to change photo"
-                        >
-                          <span className="pos-ck-idx-badge">{idx + 1}</span>
-                          {hasImg ? (
-                            <img
-                              src={imgSrc}
-                              alt={entry.name}
-                              onError={() => setBrokenImages((prev) => ({ ...prev, [entry.id]: true }))}
-                            />
-                          ) : (
-                            <span>{placeholderText(names.eng, names.marathi)}</span>
-                          )}
-                          {item && (
-                            <input
-                              type="file"
-                              accept="image/*"
-                              className="pos-photo-input"
-                              onChange={(e) => {
-                                void handleCardPhotoChange(item, e.target.files?.[0]);
-                                e.target.value = '';
-                              }}
-                            />
-                          )}
-                        </label>
-
-                        <div className="pos-ck-title-col">
-                          <AutoGrowTextarea
-                            className="pos-ck-name-input"
-                            value={entry.name}
-                            aria-label={`Item ${idx + 1} name`}
-                            onChange={(e) => setCartLineField(entry.id, 'name', e.target.value)}
+                    <CheckoutLine key={entry.id} line={entry} onRemove={() => removeLine(entry, idx)}>
+                      <label
+                        className="pos-ck-thumb"
+                        title="Tap to change photo"
+                      >
+                        {hasImg ? (
+                          <img
+                            src={imgSrc}
+                            alt={entry.name}
+                            onError={() => setBrokenImages((prev) => ({ ...prev, [entry.id]: true }))}
                           />
-                          <label className="pos-ck-rate-inline">
-                            <span className="pos-ck-rate-label">Rate: ₹</span>
-                            <input
-                              type="number"
-                              min="0"
-                              step="0.01"
-                              className="pos-ck-rate-inline-input"
-                              style={{ width: `${Math.max(2.2, String(effRate).length + 0.5)}ch` }}
-                              value={effRate}
-                              aria-label={`Rate for ${entry.name}`}
-                              onFocus={(e) => e.target.select()}
-                              onChange={(e) => setCartLineField(entry.id, 'rate', e.target.value)}
-                            />
-                          </label>
-                        </div>
+                        ) : (
+                          <span>{placeholderText(names.eng, names.marathi)}</span>
+                        )}
+                        {item && (
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="pos-photo-input"
+                            onChange={(e) => {
+                              void handleCardPhotoChange(item, e.target.files?.[0]);
+                              e.target.value = '';
+                            }}
+                          />
+                        )}
+                      </label>
 
-                        <button
-                          type="button"
-                          className="pos-ck-remove-btn"
-                          aria-label={`Remove ${entry.name}`}
-                          title="Remove item"
-                          onClick={() => {
-                            clearQtyDraftAndError(entry.id);
-                            setCart((prev) => prev.filter((c) => c.id !== entry.id));
-                          }}
-                        >
-                          <IconTrash size={19} />
-                        </button>
-                      </div>
-
-                      {/* Controls: [Quantity] [Unit] [RATE (desktop)] [Item Total] */}
-                      <div className="pos-ck-controls-grid">
-                        <div className="pos-ck-qty-col">
-                          <span className="pos-ck-col-label">Quantity</span>
-                          <div className={`pos-ck-qty-stepper${qtyErrorIds.has(entry.id) ? ' error' : ''}`}>
-                            <button
-                              type="button"
-                              className="pos-ck-step-btn"
-                              aria-label={`Decrease ${entry.name}`}
-                              onClick={() => {
-                                if (item) updateCartQty(item, -1, true);
-                                else {
-                                  clearQtyDraftAndError(entry.id);
-                                  setCartLineField(entry.id, 'qty', String(Math.max(0, entry.qty - 1)));
-                                }
-                              }}
-                            >
-                              −
-                            </button>
-                            <input
-                              type="text"
-                              inputMode="decimal"
-                              className="pos-ck-qty-input"
-                              value={qtyTextDrafts[entry.id] ?? String(entry.qty)}
-                              aria-label={`Quantity for ${entry.name}`}
-                              onFocus={(e) => e.target.select()}
-                              onChange={(e) => handleCheckoutQtyInput(entry.id, e.target.value)}
-                              onBlur={() => handleCheckoutQtyBlur(entry.id)}
-                            />
-                            <button
-                              type="button"
-                              className="pos-ck-step-btn"
-                              aria-label={`Increase ${entry.name}`}
-                              onClick={() => {
-                                if (item) updateCartQty(item, 1, true);
-                                else {
-                                  clearQtyDraftAndError(entry.id);
-                                  setCartLineField(entry.id, 'qty', String(entry.qty + 1));
-                                }
-                              }}
-                            >
-                              +
-                            </button>
-                          </div>
-                        </div>
-
-                        <div className="pos-ck-unit-col">
-                          <span className="pos-ck-col-label">Unit</span>
-                          <label className="pos-ck-unit-box">
-                            <span className="pos-ck-num-cap">UNIT</span>
-                            <select
-                              className="pos-ck-unit-select"
-                              value={activeUnit}
-                              aria-label={`Unit for ${entry.name}`}
-                              onChange={(e) => setCartLineField(entry.id, 'unit', e.target.value)}
-                            >
-                              {unitOptions.map((u) => (
-                                <option key={u} value={u}>
-                                  {u}
-                                </option>
-                              ))}
-                            </select>
-                          </label>
-                        </div>
-
-                        <label className="pos-ck-num-box rate">
-                          <span className="pos-ck-num-cap">RATE</span>
-                          <div className="pos-ck-num-row">
-                            <span className="pos-cell-rupee">₹</span>
-                            <input
-                              type="number"
-                              min="0"
-                              step="0.01"
-                              className="pos-ck-num-input"
-                              value={effRate}
-                              aria-label={`Rate for ${entry.name}`}
-                              onFocus={(e) => e.target.select()}
-                              onChange={(e) => setCartLineField(entry.id, 'rate', e.target.value)}
-                            />
-                          </div>
-                        </label>
-
-                        <label className="pos-ck-num-box total">
-                          <span className="pos-ck-num-cap">Item Total</span>
-                          <div className="pos-ck-num-row">
-                            <span className="pos-cell-rupee">₹</span>
-                            <input
-                              type="number"
-                              min="0"
-                              step="0.01"
-                              className="pos-ck-num-input"
-                              style={{ width: `${Math.max(2, String(Number(entry.total.toFixed(2))).length + 0.4)}ch` }}
-                              value={Number(entry.total.toFixed(2))}
-                              aria-label={`Total for ${entry.name}`}
-                              onFocus={(e) => e.target.select()}
-                              onChange={(e) => setCartLineField(entry.id, 'total', e.target.value)}
-                            />
-                          </div>
+                      <div className="pos-ck-title-col">
+                        <AutoGrowTextarea
+                          className="pos-ck-name-input"
+                          value={entry.name}
+                          aria-label={`Item ${idx + 1} name`}
+                          onChange={(e) => setCartLineField(entry.id, 'name', e.target.value)}
+                        />
+                        <label className="pos-ck-rate-inline">
+                          <span className="pos-ck-rate-label">Rate: ₹</span>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            className="pos-ck-rate-inline-input"
+                            style={{ width: `${Math.max(2.2, String(effRate).length + 0.5)}ch` }}
+                            value={effRate}
+                            aria-label={`Rate for ${entry.name}`}
+                            onFocus={(e) => e.target.select()}
+                            onChange={(e) => setCartLineField(entry.id, 'rate', e.target.value)}
+                          />
                         </label>
                       </div>
+
+                      <button
+                        type="button"
+                        className="pos-ck-remove-btn"
+                        aria-label={`Remove ${entry.name}`}
+                        title="Remove item"
+                        onClick={() => removeLine(entry, idx)}
+                      >
+                        <IconTrash size={19} />
+                      </button>
+
+                      <div className="pos-ck-qty-col">
+                        <div className={`pos-ck-qty-stepper${qtyErrorIds.has(entry.id) ? ' error' : ''}`}>
+                          <button
+                            type="button"
+                            className="pos-ck-step-btn"
+                            aria-label={`Decrease ${entry.name}`}
+                            onClick={() => {
+                              if (item) updateCartQty(item, -1, true);
+                              else {
+                                clearQtyDraftAndError(entry.id);
+                                setCartLineField(entry.id, 'qty', String(Math.max(0, entry.qty - 1)));
+                              }
+                            }}
+                          >
+                            −
+                          </button>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            className="pos-ck-qty-input"
+                            value={qtyTextDrafts[entry.id] ?? String(entry.qty)}
+                            aria-label={`Quantity for ${entry.name}`}
+                            onFocus={(e) => e.target.select()}
+                            onChange={(e) => handleCheckoutQtyInput(entry.id, e.target.value)}
+                            onBlur={() => handleCheckoutQtyBlur(entry.id)}
+                          />
+                          <button
+                            type="button"
+                            className="pos-ck-step-btn"
+                            aria-label={`Increase ${entry.name}`}
+                            onClick={() => {
+                              if (item) updateCartQty(item, 1, true);
+                              else {
+                                clearQtyDraftAndError(entry.id);
+                                setCartLineField(entry.id, 'qty', String(entry.qty + 1));
+                              }
+                            }}
+                          >
+                            +
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="pos-ck-unit-col">
+                        <label className="pos-ck-unit-box">
+                          <select
+                            className="pos-ck-unit-select"
+                            value={activeUnit}
+                            aria-label={`Unit for ${entry.name}`}
+                            onChange={(e) => setCartLineField(entry.id, 'unit', e.target.value)}
+                          >
+                            {unitOptions.map((u) => (
+                              <option key={u} value={u}>
+                                {u}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+
+                      <label className="pos-ck-num-box total" data-wide={String(entry.total).length > 7 || undefined}>
+                        <div className="pos-ck-num-row">
+                          <span className="pos-cell-rupee">₹</span>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            className="pos-ck-num-input"
+                            style={{ width: `${Math.max(2, String(Number(entry.total.toFixed(2))).length + 0.4)}ch` }}
+                            value={Number(entry.total.toFixed(2))}
+                            aria-label={`Total for ${entry.name}`}
+                            onFocus={(e) => e.target.select()}
+                            onChange={(e) => setCartLineField(entry.id, 'total', e.target.value)}
+                          />
+                        </div>
+                      </label>
                       {qtyErrorIds.has(entry.id) && (
                         <div className="pos-ck-qty-err-msg">Enter a valid quantity (&gt; 0)</div>
                       )}
-                    </div>
+                    </CheckoutLine>
                   );
                 })}
               </div>
@@ -1916,29 +2170,40 @@ export default function PosTab({
                 Enter proper quantity (&gt; 0) for highlighted item{qtyErrorIds.size > 1 ? 's' : ''} before printing
               </div>
             )}
-            <div className="pos-ck-footer-meta">
-              <span className="pos-ck-item-count">
-                Products in Bill: {totals.lineCount} item{totals.lineCount === 1 ? '' : 's'}
-              </span>
-            </div>
-            <div className="pos-ck-footer-divider" aria-hidden="true" />
+            {lastRemoved && (
+              <div className="ck-undo">
+                <span role="status">Removed {lastRemoved.line.name}</span>
+                <button type="button" disabled={checkingOut} onClick={undoRemoval}>Undo</button>
+              </div>
+            )}
             <div className="pos-ck-footer-top">
               <span className="pos-ck-grand-label">Grand Total</span>
-              <span className="pos-ck-grand-val">₹{formatMoney(totals.total)}</span>
+              <span key={totals.total} className="pos-ck-grand-val">₹{formatMoney(totals.total)}</span>
             </div>
 
             <div className="pos-ck-actions-row">
               <button
                 type="button"
                 className="pos-ck-print-btn"
+                aria-busy={checkingOut}
                 disabled={cart.length === 0 || checkingOut}
                 onClick={() => void handleCheckoutAndPrint()}
               >
                 <IconPrinter size={22} />
                 <span>{checkingOut ? 'Saving...' : 'Print Bill'}</span>
               </button>
+              <button className="pos-ck-print-btn collect" type="button"
+                disabled={checkingOut || !cart.length || !(totals.total > 0)}
+                onClick={() => {
+                  const bad = cart.filter(c => !(c.qty > 0) || !Number.isFinite(c.qty));
+                  if (bad.length) {setQtyErrorIds(new Set(bad.map(c => c.id))); return;}
+                  setCollect(true);
+                }}>Collect Payment</button>
             </div>
           </footer>
+          {collect && <PaymentPanel key={totals.total} total={totals.total} count={cart.length}
+            name={customerName} phone={customerPhone} shop={brand.name} upiId={brand.upiId}
+            busy={checkingOut} onClose={() => setCollect(false)} onConfirm={handleCheckoutAndPrint}/>}
         </div>
       )}
 
@@ -2536,24 +2801,35 @@ export default function PosTab({
 
       {/* Compact In-Mobile Print View + WhatsApp Share */}
       {receiptPreview && (
-        <div className="pos-modal-backdrop" onClick={() => setReceiptPreview(null)}>
+        <div className="pos-modal-backdrop" onClick={dismissReceipt}>
           <div className="pos-modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="pos-modal-head green">
+            <div className="pos-modal-head green rgvb-saved">
               <h3 className="pos-modal-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <IconCheckCircle size={18} />
-                <span>Bill Saved</span>
+                <span className="pos-save-icon" aria-hidden="true">
+                  {freshReceipt && (
+                    <span className="pos-mini-printer">
+                      <span className="pos-mini-slip" />
+                    </span>
+                  )}
+                  <IconCheckCircle size={18} />
+                </span>
+                <span role="status">{!receiptPreview.payment ? 'Bill Saved' : receiptPreview.payment.method === 'Khata'
+                  ? (typeof ledger === 'number' ? 'Credit recorded' : 'Bill saved') : 'Payment recorded'} · ₹{formatMoney(receiptPreview.total)}</span>
               </h3>
               <button
                 type="button"
                 className="pos-modal-close"
                 aria-label="Close print view"
-                onClick={() => setReceiptPreview(null)}
+                onClick={dismissReceipt}
               >
                 ✕
               </button>
             </div>
 
             <div className="pos-receipt-wrap">
+              {freshReceipt && receiptPreview.payment && (
+                <PaymentMotion payment={receiptPreview.payment} creditConfirmed={Number.isFinite(ledger)} />
+              )}
               <div className="pos-thermal-paper">
                 <div style={{ fontWeight: 'bold', fontSize: 15, textAlign: 'center', letterSpacing: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 5 }}>
                   {brand.logo && <img src={brand.logo} alt="" style={{ height: 22, width: 'auto' }} />}
@@ -2604,6 +2880,15 @@ export default function PosTab({
                   <span>Rs.{receiptPreview.total.toFixed(2)}</span>
                 </div>
 
+                {receiptPreview.payment && <div className={'pay-receipt' + (receiptPreview.payment.credit ? ' due' : '')}>
+                  {paymentText(receiptPreview.payment)}
+                  {receiptPreview.payment.method === 'Khata' && (typeof ledger === 'number'
+                    ? <div>Outstanding balance {money(ledger)} · Payment due</div>
+                    : ledger === 'pending' ? <div>Updating Khata…</div>
+                    : <div role="alert">Bill saved. Khata update unconfirmed. Do not bill again.
+                      <button type="button" onClick={() => void syncCredit(receiptPreview)}>Retry ledger update</button>
+                    </div>)}
+                </div>}
                 {receiptQrUrl && (
                   <div style={{ textAlign: 'center', marginTop: 8 }}>
                     <img src={receiptQrUrl} alt="UPI QR" style={{ width: 124, height: 124, imageRendering: 'pixelated' }} />
@@ -2640,9 +2925,9 @@ export default function PosTab({
                 type="button"
                 className="pos-btn-muted"
                 style={{ minHeight: 40, borderRadius: 9999 }}
-                onClick={() => setReceiptPreview(null)}
+                onClick={dismissReceipt}
               >
-                Done
+                New Bill
               </button>
             </div>
           </div>
@@ -2651,3 +2936,4 @@ export default function PosTab({
     </div>
   );
 }
+

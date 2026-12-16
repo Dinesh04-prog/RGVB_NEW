@@ -15,7 +15,27 @@
     <title>Kirana POS</title>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <style>
+        .rgvb-start { position:fixed; inset:0; display:grid; place-content:center; justify-items:center; gap:16px; background:#f4f7fc; color:#0f256e; font:700 24px system-ui }
+        .rgvb-start svg { padding:18px; border-radius:24px; background:#1d4ed8; box-shadow:0 12px 30px #1d4ed833 }
+        .rgvb-start i { width:156px; height:5px; border-radius:10px; background:linear-gradient(100deg,#dbeafe 25%,#059669 50%,#dbeafe 75%) 0 0/250% 100% }
+        @media (prefers-reduced-motion:no-preference) {
+          .rgvb-start svg { animation:rgvbOpen .36s ease-out }
+          .rgvb-start i { animation:rgvbLoad 1.2s linear infinite }
+        }
+        @keyframes rgvbOpen { from { transform:translateY(10px) scale(.85); opacity:.2 } }
+        @keyframes rgvbLoad { to { background-position:-166.67% 0 } }
+      </style>
+      <div class="rgvb-start" role="status" aria-label="Loading RGVB">
+        <svg width="44" height="44" viewBox="0 0 44 44" fill="none" stroke="white" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+          <path d="M7 14H37L39 39H5Z M15 18V11a7 7 0 0 1 14 0v7"/>
+          <path d="m16 27 4 4 9-9" stroke="#a7f3d0"/>
+        </svg>
+        RGVB
+        <i aria-hidden="true"></i>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
     <script>
       if ('serviceWorker' in navigator && location.hostname !== 'appassets.androidplatform.net') {
