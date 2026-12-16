@@ -36,7 +36,7 @@ if (typeof window !== 'undefined') {
 export const saveSale = async (items: CartItem[], total: number, customerName?: string, customerPhone?: string, receipt_no?: string, isShortBill?: boolean): Promise<Receipt> => {
   const final_receipt_no = receipt_no || `AA-${new Date().toISOString().replace(/\D/g, '').slice(0, 8)}`;
 
-  const receipt: Receipt = { receipt_no: final_receipt_no, date: new Date().toLocaleString(), items, total, customerName, customerPhone, isShortBill };
+  const receipt: Receipt = { receipt_no: final_receipt_no, date: new Date().toLocaleString(), items: items.map(line => ({ ...line })), total, customerName, customerPhone, isShortBill };
   
   try {
     const existingSales: Receipt[] = await localforage.getItem('sales') || [];
@@ -53,7 +53,7 @@ export const saveSale = async (items: CartItem[], total: number, customerName?: 
 // Data kept on this phone for one shop. When the phone signs in to a different shop, the previous shop's copy is
 // set aside under "<key>__<shopId>" (never deleted) so the two shops' items and bills do not mix.
 const SHOP_LOCAL_KEYS = [
-  'custom_inventory', 'sales', 'bill_counter', 'favorite_ids', 'held_bills', 'sb_held_bills', 'sales_backed_up', 'device_letter',
+  'custom_inventory', 'sales', 'bill_counter', 'favorite_ids', 'held_bills', 'pos_held_bills', 'sb_held_bills', 'sales_backed_up', 'device_letter',
 ];
 
 export const scopeLocalDataToShop = async (shopId: string) => {

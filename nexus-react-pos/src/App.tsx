@@ -1,3 +1,4 @@
+import { addScannedProduct, exactProduct, repeatItems } from './lib/billingPricing';
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { useAuth } from "./contexts/AuthContext";
 import {
@@ -472,44 +473,9 @@ export default function App() {
 
   const addItemToPosCart = (item: InventoryItem) => {
     const displayName = formatName(item.name_marathi || item.name_eng || item.name) || item.name;
-    const itemBarcode = (item.barcode || '').trim().toLowerCase();
-    const normDisplayName = displayName.trim().toLowerCase();
-    let updatedQty = 1;
-
-    setPosCart(prev => {
-      const idx = prev.findIndex(c => {
-        if (c.id === item.id) return true;
-        if (itemBarcode) {
-          const invMatch = inventoryRef.current.find(inv => inv.id === c.id);
-          if (invMatch?.barcode && invMatch.barcode.trim().toLowerCase() === itemBarcode) {
-            return true;
-          }
-        }
-        return !!normDisplayName && c.name.trim().toLowerCase() === normDisplayName;
-      });
-      if (idx === -1) {
-        const unit = item.unit || 'pcs';
-        const rate = item.price || 0;
-        updatedQty = 1;
-        return [...prev, {
-          id: item.id,
-          name: displayName,
-          name_marathi: item.name_marathi,
-          unit,
-          qty: 1,
-          rate,
-          purchase_price: item.purchase_price || 0,
-          total: Number(rate.toFixed(2)),
-          cartUnit: unit,
-          multiplier: 1,
-        }];
-      }
-      const existing = prev[idx];
-      const nextQty = Number((existing.qty + 1).toFixed(2));
-      updatedQty = nextQty;
-      const mult = existing.multiplier || 1;
-      return prev.map((c, i) => i === idx ? { ...existing, qty: nextQty, total: Number((nextQty * existing.rate * mult).toFixed(2)) } : c);
-    });
+    const existing = posCart.find(c => c.id === item.id);
+    const updatedQty = Number(((existing?.qty ?? 0) + 1).toFixed(2));
+    setPosCart(prev => addScannedProduct(prev, item, displayName));
     setPosToast(`✓ ${displayName} (Qty: ${updatedQty})`);
     setTimeout(() => setPosToast(""), 2200);
   };
@@ -556,11 +522,7 @@ export default function App() {
     const inv = inventoryRef.current;
     // Barcodes are identifiers, so only an exact match may select an item.
     // Keep fuzzy name search out of this path to avoid billing a similar product.
-    const scanned = clean.trim().toLowerCase();
-    const match = inv.find(i =>
-      i.id.trim().toLowerCase() === scanned ||
-      (i.barcode && i.barcode.trim().toLowerCase() === scanned)
-    );
+    const match = exactProduct(inv, clean);
     if (scanContext === 'inventory') {
       if (match) {
         setBillAfterInventorySave(false);
@@ -875,7 +837,9 @@ export default function App() {
   };
 
   const loadReceiptToCart = (receipt: Receipt) => {
-    setCart(receipt.items.map(item => ({ ...item })));
+    const lines = repeatItems(receipt.items, inventory);
+    if (!lines) return alert('An item is no longer in inventory. Check the items before starting a new bill.');
+    setCart(lines);
     setCustomerName(receipt.customerName || "");
     setCustomerPhone(receipt.customerPhone || "");
     setViewingReceipt(null);
@@ -1052,6 +1016,10 @@ export default function App() {
   const handleModalSubmit = () => {
     if (!modalItem) return;
     const { item, qty, rate, isEdit, index, cartUnit, multiplier } = modalItem;
+    if (!(qty > 0) || !(multiplier > 0) || rate < 0 || !Number.isFinite(qty * rate * multiplier)) {
+      alert('Check the quantity and rate.');
+      return;
+    }
     // Marathi name edited in this popup: saved to the inventory (and Firestore) and used on the bill.
     // An emptied box is ignored, so a saved name is never wiped from here.
     const saved = inventory.find(i => i.id === item.id);
@@ -1089,7 +1057,7 @@ export default function App() {
     const item = cart[index];
     const saved = inventory.find(i => i.id === item.id);
     setModalItem({
-      item, qty: item.qty, rate: item.rate, isEdit: true, index, cartUnit: item.cartUnit || item.unit || "unit", multiplier: item.multiplier || 1,
+      item: saved ?? item, qty: item.qty, rate: item.rate, isEdit: true, index, cartUnit: item.cartUnit || item.unit || "unit", multiplier: item.multiplier || 1,
       nameMr: saved ? itemNameFields(saved).marathi : item.name
     });
   };
@@ -3678,7 +3646,10 @@ export default function App() {
                 }}
                 onChange={(e) => {
                   const rateMultiplier = isDozenUnit(modalItem.cartUnit) && isPieceUnit(modalItem.item.unit || '') ? 1 : modalItem.multiplier;
-                  setModalItem({ ...modalItem, rate: Number(e.target.value) / rateMultiplier });
+                  if (rateMultiplier > 0) {
+                    const nextRate = Number(e.target.value) / rateMultiplier;
+                    if (Number.isFinite(nextRate) && nextRate >= 0) setModalItem({ ...modalItem, rate: nextRate });
+                  }
                 }}
               />
               <div style={{ textAlign: 'center', marginBottom: '10px', fontSize: '0.875rem', color: '#6c757d', fontWeight: 'bold', marginTop: '15px' }}>
@@ -3695,9 +3666,9 @@ export default function App() {
                 onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleModalSubmit(); } }}
                 onChange={(e) => {
                   const newTotal = Number(e.target.value);
-                  if (modalItem.qty > 0 && modalItem.multiplier > 0) {
+                  if (Number.isFinite(newTotal) && newTotal >= 0 && modalItem.qty > 0 && modalItem.multiplier > 0) {
                     const baseRate = newTotal / (modalItem.qty * modalItem.multiplier);
-                    setModalItem({ ...modalItem, rate: baseRate });
+                    if (Number.isFinite(baseRate)) setModalItem({ ...modalItem, rate: baseRate });
                   }
                 }}
               />

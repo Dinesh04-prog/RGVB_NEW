@@ -1,3 +1,4 @@
+import { editPrice, exactProduct, inventoryPricing, newLine, repeatItems, withQuantity } from '../lib/billingPricing';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Fuse from 'fuse.js';
 import localforage from 'localforage';
@@ -14,9 +15,6 @@ import {
   translateHinglishToMarathi,
 } from '../lib/phonetic';
 import {
-  getUnitMultiplier,
-  isDozenUnit,
-  isPieceUnit,
   sameUnit,
   STANDARD_UNITS,
 } from '../lib/units';
@@ -195,17 +193,6 @@ const unitChoicesForItem = (item: PosInventoryItem, currentUnit?: string): strin
   return out;
 };
 
-const rateAndMultForUnit = (item: PosInventoryItem, targetUnit: string) => {
-  const baseUnit = item.unit || 'pcs';
-  const dozenOfPieces = isDozenUnit(targetUnit) && isPieceUnit(baseUnit);
-  const customRate = dozenOfPieces
-    ? undefined
-    : Object.entries(item.unit_rates || {}).find(([u]) => sameUnit(u, targetUnit))?.[1];
-  const rate = customRate !== undefined ? customRate : item.price || 0;
-  const multiplier = customRate !== undefined ? 1 : getUnitMultiplier(targetUnit, baseUnit);
-  return { rate, multiplier };
-};
-
 /** Auto-resizing textarea that works across all Android WebView versions without relying on CSS field-sizing. */
 const AutoGrowTextarea: React.FC<
   React.TextareaHTMLAttributes<HTMLTextAreaElement>
@@ -297,7 +284,7 @@ export default function PosTab({
     allCount: number;
     allTotal: number;
   }>({ todayCount: 0, todayTotal: 0, allCount: 0, allTotal: 0 });
-  const [cardDrafts, setCardDrafts] = useState<Record<string, { name?: string; unit?: string; effRate?: number; image?: string }>>({});
+  const [cardDrafts, setCardDrafts] = useState<Record<string, { name?: string; image?: string }>>({});
   const [profileDraft, setProfileDraft] = useState<{
     name: string;
     tagline: string;
@@ -417,7 +404,36 @@ export default function PosTab({
     return map;
   }, [cart]);
 
-  // Search pipeline matching App.tsx's billing search (search_key, barcode, Hinglish->Marathi, Fuse)
+  // A cashier may type a rate before pressing ADD. Consume that draft on
+  // insertion (including external scanner inserts); never mirror active line prices.
+  const [pending, setPending] = useState<Record<string, { unit: string; rate?: number }>>({});
+  useLayoutEffect(() => {
+    setPending(prev => {
+      const consumed = Object.keys(prev).filter(id => cartById.has(id));
+      if (!consumed.length) return prev;
+      const next = { ...prev };
+      for (const id of consumed) delete next[id];
+      return next;
+    });
+  }, [cartById]);
+
+  const resetBillInputs = () => {
+    setPending({});
+    setQtyTextDrafts({});
+    setQtyErrorIds(new Set());
+  };
+
+  const loadNewBill = (receipt: Receipt) => {
+    const lines = repeatItems(receipt.items, inventory);
+    if (!lines) return alert('An item is no longer in inventory. Check the items before starting a new bill.');
+    resetBillInputs();
+    setCart(lines);
+    setCustomerName(receipt.customerName || '');
+    setCustomerPhone(receipt.customerPhone || '');
+    setSubTab('billing');
+    setCheckoutOpen(true);
+  };
+
   const filteredProducts = useMemo(() => {
     const raw = searchQuery.trim();
     if (!raw) {
@@ -620,50 +636,31 @@ export default function PosTab({
     const draft = cardDrafts[item.id];
     const baseName = formatDisplayName(item.name_marathi || item.name_eng || item.name) || item.name;
     const name = entry?.name ?? draft?.name ?? baseName;
-    const unit = entry?.cartUnit ?? draft?.unit ?? (item.unit || 'pcs');
-    const effRate = entry
-      ? Number((entry.rate * (entry.multiplier || 1)).toFixed(2))
-      : (draft?.effRate ?? (item.price || 0));
+    const unit = entry ? (entry.cartUnit || entry.unit) : (pending[item.id]?.unit || item.unit || 'pcs');
+    const pricing = entry ?? inventoryPricing(item, unit);
+    const effective = pricing.rate * (pricing.multiplier ?? 1);
+    const effRate = entry ? Number(effective.toFixed(2)) : (pending[item.id]?.rate ?? Number(effective.toFixed(2)));
     const qty = entry ? entry.qty : 0;
     const total = entry ? entry.total : 0;
     const image = draft?.image ?? item.image;
     return { entry, name, unit, effRate, qty, total, image };
   };
 
-  const upsertCartLine = (
-    item: PosInventoryItem,
-    nextQty: number,
-    nextName: string,
-    nextUnit: string,
-    nextEffRate: number,
-    explicitTotal?: number,
-  ) => {
-    if (nextQty <= 0) {
-      setCart((prev) => prev.filter((c) => c.id !== item.id));
-      return;
-    }
-    const { multiplier } = rateAndMultForUnit(item, nextUnit);
-    const baseRate = multiplier > 0 ? nextEffRate / multiplier : nextEffRate;
-    const nextTotal = explicitTotal !== undefined
-      ? Number(explicitTotal.toFixed(2))
-      : Number((nextQty * nextEffRate).toFixed(2));
-
-    setCart((prev) => {
-      const idx = prev.findIndex((c) => c.id === item.id);
-      const nextLine: CartItem = {
-        id: item.id,
-        name: nextName,
-        name_marathi: item.name_marathi,
-        unit: item.unit || 'pcs',
-        qty: nextQty,
-        rate: baseRate,
-        purchase_price: item.purchase_price || 0,
-        total: nextTotal,
-        cartUnit: nextUnit,
-        multiplier,
-      };
-      if (idx === -1) return [...prev, nextLine];
-      return prev.map((c, i) => (i === idx ? nextLine : c));
+  const upsertCartLine = (item: PosInventoryItem, qty: number, explicitTotal?: number) => {
+    if (!Number.isFinite(qty)) return;
+    const { name, unit } = getCardState(item);
+    const preAdd = pending[item.id]?.rate;
+    setCart(prev => {
+      if (qty <= 0) return prev.filter(line => line.id !== item.id);
+      const existing = prev.find(line => line.id === item.id);
+      if (existing) return prev.map(line => line === existing ? withQuantity(line, qty) : line);
+      let line = newLine(item, name, unit, qty);
+      if (preAdd !== undefined) line = editPrice(line, 'rate', preAdd);
+      if (explicitTotal !== undefined) {
+        if (!Number.isFinite(explicitTotal)) return prev;
+        line = { ...line, total: Number(explicitTotal.toFixed(2)) };
+      }
+      return Number.isFinite(line.total) ? [...prev, line] : prev;
     });
   };
 
@@ -692,7 +689,7 @@ export default function PosTab({
       );
       return;
     }
-    upsertCartLine(item, nextQty, state.name, state.unit, state.effRate);
+    upsertCartLine(item, nextQty);
   };
 
   const handleCardPhotoChange = async (item: PosInventoryItem, file: File | undefined) => {
@@ -733,8 +730,7 @@ export default function PosTab({
         next.delete(item.id);
         return next;
       });
-      const state = getCardState(item);
-      upsertCartLine(item, nextQty, state.name, state.unit, state.effRate);
+      upsertCartLine(item, nextQty);
     } else if (cartById.has(item.id)) {
       setCart((prev) =>
         prev.map((c) => (c.id === item.id ? { ...c, qty: 0, total: 0 } : c)),
@@ -774,7 +770,7 @@ export default function PosTab({
     setCart((prev) =>
       prev.map((c) =>
         c.id === id
-          ? { ...c, qty: safeQty, total: Number((safeQty * c.rate * (c.multiplier || 1)).toFixed(2)) }
+          ? withQuantity(c, safeQty)
           : c,
       ),
     );
@@ -789,54 +785,31 @@ export default function PosTab({
     });
   };
 
-  const handleCardUnitChange = (item: PosInventoryItem, nextUnit: string) => {
-    const state = getCardState(item);
-    const { rate, multiplier } = rateAndMultForUnit(item, nextUnit);
-    const nextEffRate = Number((rate * multiplier).toFixed(2));
-    setCardDrafts((prev) => ({
-      ...prev,
-      [item.id]: { ...prev[item.id], unit: nextUnit, effRate: nextEffRate },
-    }));
-    if (state.qty > 0) {
-      upsertCartLine(item, state.qty, state.name, nextUnit, nextEffRate);
-    }
+  const handleCardUnitChange = (item: PosInventoryItem, unit: string) => {
+    if (cartById.has(item.id)) setCartLineField(item.id, 'unit', unit);
+    else setPending(prev => ({ ...prev, [item.id]: { unit } }));
   };
 
   const handleCardRateChange = (item: PosInventoryItem, raw: string) => {
-    const state = getCardState(item);
-    const nextEffRate = Math.max(0, Number(raw) || 0);
-    setCardDrafts((prev) => ({
-      ...prev,
-      [item.id]: { ...prev[item.id], effRate: nextEffRate },
-    }));
-    if (state.qty > 0) {
-      upsertCartLine(item, state.qty, state.name, state.unit, nextEffRate);
+    const rate = Number(raw);
+    if (!Number.isFinite(rate) || rate < 0) return;
+    if (cartById.has(item.id)) setCartLineField(item.id, 'rate', raw);
+    else {
+      const { unit } = getCardState(item);
+      setPending(prev => ({ ...prev, [item.id]: { unit, rate } }));
     }
   };
 
   const handleCardTotalChange = (item: PosInventoryItem, raw: string) => {
     const state = getCardState(item);
-    const nextTotal = Math.max(0, Number(raw) || 0);
-    if (state.qty > 0) {
-      const nextEffRate = Number((nextTotal / state.qty).toFixed(2));
-      setCardDrafts((prev) => ({
-        ...prev,
-        [item.id]: { ...prev[item.id], effRate: nextEffRate },
-      }));
-      upsertCartLine(item, state.qty, state.name, state.unit, nextEffRate, nextTotal);
-      return;
-    }
-    if (nextTotal > 0) {
-      if (state.effRate > 0) {
-        const calcQty = Number((nextTotal / state.effRate).toFixed(3));
-        upsertCartLine(item, calcQty, state.name, state.unit, state.effRate, nextTotal);
-      } else {
-        setCardDrafts((prev) => ({
-          ...prev,
-          [item.id]: { ...prev[item.id], effRate: nextTotal },
-        }));
-        upsertCartLine(item, 1, state.name, state.unit, nextTotal, nextTotal);
-      }
+    if (state.entry) return setCartLineField(item.id, 'total', raw);
+    const total = Number(raw);
+    if (!Number.isFinite(total) || total <= 0) return;
+    if (state.effRate > 0) {
+      upsertCartLine(item, Number((total / state.effRate).toFixed(3)), total);
+    } else {
+      const line = editPrice(newLine(item, state.name, state.unit), 'total', total);
+      setCart(prev => prev.some(c => c.id === item.id) ? prev : [...prev, line]);
     }
   };
 
@@ -860,63 +833,20 @@ export default function PosTab({
       if (idx === -1) return prev;
       const line = prev[idx];
 
-      if (field === 'rate') {
-        const nextEffRate = Math.max(0, Number(value) || 0);
-        const mult = line.multiplier || 1;
-        const nextBaseRate = mult > 0 ? nextEffRate / mult : nextEffRate;
-        setCardDrafts((d) => ({ ...d, [id]: { ...d[id], effRate: nextEffRate } }));
-        const nextLine: CartItem = {
-          ...line,
-          rate: nextBaseRate,
-          total: Number((line.qty * nextEffRate).toFixed(2)),
-        };
-        return prev.map((c, i) => (i === idx ? nextLine : c));
+      if (field === 'rate' || field === 'total') {
+        const updated = editPrice(line, field, Number(value));
+        return prev.map((c, i) => i === idx ? updated : c);
       }
-
-      if (field === 'total') {
-        const nextTotal = Math.max(0, Number(value) || 0);
-        if (line.qty <= 0) return prev;
-        const nextEffRate = Number((nextTotal / line.qty).toFixed(2));
-        const mult = line.multiplier || 1;
-        const nextBaseRate = mult > 0 ? nextEffRate / mult : nextEffRate;
-        setCardDrafts((d) => ({ ...d, [id]: { ...d[id], effRate: nextEffRate } }));
-        const nextLine: CartItem = {
-          ...line,
-          rate: nextBaseRate,
-          total: Number(nextTotal.toFixed(2)),
-        };
-        return prev.map((c, i) => (i === idx ? nextLine : c));
-      }
-
       if (field === 'qty') {
-        const nextQty = Math.max(0, Number(value) || 0);
-        if (nextQty === 0) {
-          return prev.filter((_, i) => i !== idx);
-        }
-        const mult = line.multiplier || 1;
-        const nextLine: CartItem = {
-          ...line,
-          qty: nextQty,
-          total: Number((nextQty * line.rate * mult).toFixed(2)),
-        };
-        return prev.map((c, i) => (i === idx ? nextLine : c));
+        const qty = Number(value);
+        if (qty === 0) return prev.filter((_, i) => i !== idx);
+        return prev.map((c, i) => i === idx ? withQuantity(line, qty) : c);
       }
-
-      // field === 'unit'
-      const nextUnit = value;
-      const { rate, multiplier } = item
-        ? rateAndMultForUnit(item, nextUnit)
-        : { rate: line.rate, multiplier: 1 };
-      const nextEffRate = Number((rate * multiplier).toFixed(2));
-      setCardDrafts((d) => ({ ...d, [id]: { ...d[id], unit: nextUnit, effRate: nextEffRate } }));
-      const nextLine: CartItem = {
-        ...line,
-        cartUnit: nextUnit,
-        rate,
-        multiplier,
-        total: Number((line.qty * rate * multiplier).toFixed(2)),
-      };
-      return prev.map((c, i) => (i === idx ? nextLine : c));
+      if (!item) return prev;
+      const pricing = inventoryPricing(item, value);
+      if (!Number.isFinite(line.qty * pricing.rate * pricing.multiplier)) return prev;
+      const updated = withQuantity({ ...line, ...pricing, cartUnit: value }, line.qty);
+      return prev.map((c, i) => i === idx ? updated : c);
     });
   };
 
@@ -924,7 +854,7 @@ export default function PosTab({
     if (cart.length === 0) return;
     const entry: HeldPosBill = {
       id: String(nowMs),
-      cart,
+      cart: cart.map(line => ({ ...line })),
       customerName,
       customerPhone,
       heldAt: nowMs,
@@ -932,6 +862,7 @@ export default function PosTab({
     const updated = [...heldBills, entry];
     setHeldBills(updated);
     await localforage.setItem('pos_held_bills', updated);
+    resetBillInputs();
     setCart([]);
     setCustomerName('');
     setCustomerPhone('');
@@ -947,7 +878,7 @@ export default function PosTab({
         ...updated,
         {
           id: String(nowMs),
-          cart,
+          cart: cart.map(line => ({ ...line })),
           customerName,
           customerPhone,
           heldAt: nowMs,
@@ -956,7 +887,8 @@ export default function PosTab({
     }
     setHeldBills(updated);
     await localforage.setItem('pos_held_bills', updated);
-    setCart(held.cart);
+    resetBillInputs();
+    setCart(held.cart.map(line => ({ ...line })));
     setCustomerName(held.customerName);
     setCustomerPhone(held.customerPhone);
     setHeldModalOpen(false);
@@ -971,6 +903,12 @@ export default function PosTab({
 
   const handleCheckoutAndPrint = async () => {
     if (cart.length === 0 || checkingOut) return;
+    if (!Number.isFinite(totals.total) || cart.some(c =>
+      !Number.isFinite(c.rate) || c.rate < 0 || !Number.isFinite(c.total) || c.total < 0 ||
+      !Number.isFinite(c.multiplier ?? 1) || (c.multiplier ?? 1) <= 0)) {
+      alert('Check the rate and total before saving.');
+      return;
+    }
     const invalidIds = cart.filter((c) => !Number.isFinite(c.qty) || c.qty <= 0).map((c) => c.id);
     if (invalidIds.length > 0) {
       setQtyErrorIds(new Set(invalidIds));
@@ -987,7 +925,7 @@ export default function PosTab({
       setCart([]);
       setCustomerName('');
       setCustomerPhone('');
-      setQtyTextDrafts({});
+      resetBillInputs();
       setCheckoutOpen(false);
       refreshTodayStats();
     } catch (err) {
@@ -1286,11 +1224,7 @@ export default function PosTab({
                   if (e.key !== 'Enter' || subTab !== 'billing') return;
                   const q = searchQuery.trim().toLowerCase();
                   if (!q) return;
-                  const exactMatch = inventory.find(
-                    (it) =>
-                      it.id.trim().toLowerCase() === q ||
-                      (it.barcode && it.barcode.trim().toLowerCase() === q),
-                  );
+                  const exactMatch = exactProduct(inventory, q);
                   if (exactMatch) {
                     e.preventDefault();
                     updateCartQty(exactMatch, 1);
@@ -1546,13 +1480,7 @@ export default function PosTab({
             brand={brand}
             onShareWhatsApp={onShareWhatsApp}
             onPrintReceipt={onPrintBt}
-            onLoadToCart={(receipt) => {
-              setCart(receipt.items.map((i) => ({ ...i })));
-              setCustomerName(receipt.customerName || '');
-              setCustomerPhone(receipt.customerPhone || '');
-              setSubTab('billing');
-              setCheckoutOpen(true);
-            }}
+            onLoadToCart={loadNewBill}
           />
         )}
 
@@ -1560,13 +1488,7 @@ export default function PosTab({
           <PosCustomersView
             sales={allSales}
             searchQuery={searchQuery}
-            onLoadToCart={(receipt) => {
-              setCart(receipt.items.map((i) => ({ ...i })));
-              setCustomerName(receipt.customerName || '');
-              setCustomerPhone(receipt.customerPhone || '');
-              setSubTab('billing');
-              setCheckoutOpen(true);
-            }}
+            onLoadToCart={loadNewBill}
           />
         )}
       </main>
@@ -1683,8 +1605,7 @@ export default function PosTab({
                 onClick={() => {
                   if (!window.confirm('Clear all items from the cart?')) return;
                   setCart([]);
-                  setQtyTextDrafts({});
-                  setQtyErrorIds(new Set());
+                  resetBillInputs();
                 }}
               >
                 <IconTrash size={16} />
