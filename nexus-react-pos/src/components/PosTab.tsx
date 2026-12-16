@@ -1313,12 +1313,13 @@ export default function PosTab({
                 type="text"
                 inputMode="search"
                 className="pos-search-input"
+                aria-label={subTab === 'billing' ? 'Search item, brand, SKU or barcode' : undefined}
                 placeholder={
                   subTab === 'receipts'
                     ? 'Search bill #, customer name or phone...'
                     : subTab === 'customers'
                       ? 'Search customer name or phone...'
-                      : 'Search item, brand, SKU or barcode...'
+                      : subTab === 'billing' ? ' ' : 'Search item, brand, SKU or barcode...'
                 }
                 value={searchQuery}
                 onChange={(e) => {
@@ -1359,6 +1360,13 @@ export default function PosTab({
                 >
                   <IconX size={15} />
                 </button>
+              )}
+              {subTab === 'billing' && (
+                <span className="rgvb-hints" aria-hidden="true">
+                  <span>Search item, brand or barcode</span>
+                  <span>Search by SKU or product name</span>
+                  <span>मराठी किंवा इंग्रजीत शोधा</span>
+                </span>
               )}
             </label>
             {(subTab === 'billing' || subTab === 'inventory') && (
@@ -1979,6 +1987,7 @@ export default function PosTab({
               <button
                 type="button"
                 className="pos-ck-print-btn"
+                aria-busy={checkingOut}
                 disabled={cart.length === 0 || checkingOut}
                 onClick={() => void handleCheckoutAndPrint()}
               >
@@ -2586,10 +2595,10 @@ export default function PosTab({
       {receiptPreview && (
         <div className="pos-modal-backdrop" onClick={() => setReceiptPreview(null)}>
           <div className="pos-modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="pos-modal-head green">
+            <div className="pos-modal-head green rgvb-saved">
               <h3 className="pos-modal-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                 <IconCheckCircle size={18} />
-                <span>Bill Saved</span>
+                <span role="status">Bill Saved · ₹{formatMoney(receiptPreview.total)}</span>
               </h3>
               <button
                 type="button"
