@@ -5280,8 +5280,8 @@
 .pos-shell .rgvb-saved .pos-modal-title { color: white; }
 @keyframes rgvbHint {
   0%, 29% { opacity: 1; transform: none; }
-  33%, 90% { opacity: 0; transform: translateY(-7px); }
-  95% { opacity: 0; transform: translateY(7px); }
+  31%, 90% { opacity: 0; transform: translateY(-7px); }
+  98% { opacity: 0; transform: translateY(7px); }
   100% { opacity: 1; transform: none; }
 }
 @keyframes rgvbConfirm {
