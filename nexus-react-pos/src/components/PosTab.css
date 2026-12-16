@@ -5433,3 +5433,138 @@
   }
   .pos-shell[data-catalog] .pos-view-cart-pill { animation: rgvbCheckout 160ms ease-out; }
 }
+
+/* Checkout: flat rows with a separate, always reachable bill summary. */
+.pos-shell .ck-compact { background: white; overflow: hidden; }
+.pos-shell .ck-compact .pos-checkout-body {
+  flex: 1 1 0;
+  min-height: 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  gap: 0;
+}
+.ck-compact .pos-checkout-section-title {
+  padding: 8px 12px;
+  background: #f4f7fc;
+  font-size: 18px;
+}
+.ck-compact .pos-ck-list { gap: 0; flex: none; }
+.ck-swipe { position: relative; overflow: hidden; border-bottom: 1px solid #dce4ef; }
+.ck-swipe-hint {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 104px;
+  display: grid;
+  place-items: center;
+  color: white;
+  background: #c72734;
+}
+.pos-shell .ck-compact .pos-ck-list .pos-ck-card {
+  position: relative;
+  display: grid;
+  grid-template-columns: 50px minmax(116px, 1fr) minmax(68px, .68fr) 42px;
+  grid-template-areas: "photo title title title" "photo qty unit remove";
+  align-items: center;
+  gap: 4px 8px;
+  padding: 8px 12px;
+  background: white;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  box-shadow: none;
+  touch-action: pan-y pinch-zoom;
+}
+.ck-compact .pos-ck-thumb { grid-area: photo; width: 50px; height: 54px; align-self: start; }
+.ck-compact .pos-ck-title-col { grid-area: title; gap: 0; padding-right: 94px; min-width: 0; }
+.ck-compact .pos-ck-name-input { font: 700 17px/1.3 'Noto Sans Devanagari',sans-serif; padding: 0; min-height: 23px; }
+.ck-compact .pos-ck-rate-inline { display: flex; font-size: 14px; padding: 0; }
+.ck-compact .pos-ck-rate-inline-input { font-size: 16px; height: 24px; }
+.ck-compact .pos-ck-qty-col { grid-area: qty; min-width: 0; }
+.ck-compact .pos-ck-unit-col { grid-area: unit; min-width: 0; }
+.ck-compact .pos-ck-remove-btn { grid-area: remove; width: 42px; height: 42px; background: white; }
+.ck-compact .pos-ck-qty-stepper, .ck-compact .pos-ck-unit-box { height: 42px; }
+.ck-compact .pos-ck-qty-stepper { grid-template-columns: 34px minmax(0,1fr) 34px; border-width: 1px; }
+.ck-compact .pos-ck-step-btn { height: 100%; width: 100%; }
+.ck-compact .pos-ck-qty-input { font-size: 16px; padding: 0; }
+.ck-compact .pos-ck-unit-box { padding: 0 5px; }
+.ck-compact .pos-ck-unit-select { height: 100%; font-size: 15px; }
+.ck-compact .pos-ck-num-box.total {
+  grid-area: title;
+  align-self: start;
+  justify-self: end;
+  width: auto;
+  max-width: 98px;
+  min-height: 0;
+  height: auto;
+  background: none;
+  padding: 0;
+  border: none;
+}
+.ck-compact .pos-ck-num-box.total .pos-ck-num-row { height: 28px; justify-content: flex-end; }
+.ck-compact .pos-ck-num-box.total .pos-ck-num-input {
+  min-width: 1.5ch;
+  max-width: 83px;
+  appearance: textfield;
+  font-size: 19px;
+  color: #102d72;
+  font-weight: 750;
+  text-align: right;
+  padding: 0;
+}
+.ck-compact .pos-ck-num-input::-webkit-inner-spin-button { appearance: none; }
+.ck-compact .pos-ck-qty-err-msg { grid-column: 1/-1; }
+.ck-compact :is(input,select,textarea):focus-visible { outline: 2px solid #2563eb; outline-offset: -2px; }
+.pos-shell .ck-compact .pos-ck-sticky-footer {
+  position: static;
+  transform: none;
+  width: 100%;
+  max-width: none;
+  flex: none;
+  padding: 8px 12px max(10px,env(safe-area-inset-bottom));
+  gap: 6px;
+  border-radius: 0;
+}
+.ck-undo {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: #eaf2ff;
+  color: #122f69;
+  padding-left: 10px;
+  border-radius: 9px;
+}
+.ck-undo span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ck-undo button { background: transparent; color: #1647bb; font-weight: 700; padding: 12px; border: none; cursor: pointer; }
+@media (max-width: 359px) {
+  .pos-shell .ck-compact .pos-ck-list .pos-ck-card {
+    grid-template-columns: 40px minmax(108px,1fr) 65px 42px;
+    gap: 4px;
+    padding-inline: 6px;
+  }
+  .ck-compact .pos-ck-thumb { width: 40px; height: 44px; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .ck-compact .pos-ck-card:not(.swiping) { transition: transform .16s ease-out; }
+  .ck-compact .pos-ck-grand-val, .ck-undo { animation: ck-pop 180ms ease-out; }
+}
+@keyframes ck-pop { from { opacity: .55; transform: translateY(3px); } }
+.ck-compact .pos-ck-qty-col, .ck-compact .pos-ck-unit-col { display: flex; flex-direction: column; }
+.ck-compact .pos-ck-unit-box { width: 100%; }
+
+@media (min-width: 993px) {
+  .pos-shell .ck-compact .pos-ck-list .pos-ck-card {
+    grid-template-columns: 50px minmax(154px,1fr) 138px 94px 110px 42px;
+    grid-template-areas: "photo title qty unit amount remove";
+    padding-block: 14px;
+  }
+  .ck-compact .pos-ck-title-col { padding-right: 0; }
+  .ck-compact .pos-ck-num-box.total { grid-area: amount; align-self: center; }
+}
+.ck-compact .pos-ck-num-box.total[data-wide] .pos-ck-num-input {
+  font-size: 14px;
+  letter-spacing: -.4px;
+}
+.ck-compact .pos-ck-grand-val { overflow-wrap: anywhere; }
+.ck-compact .pos-ck-name-input { overflow-wrap: anywhere; }
