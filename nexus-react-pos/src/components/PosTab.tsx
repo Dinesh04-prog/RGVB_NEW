@@ -1,3 +1,4 @@
+import PaymentMotion from './PaymentMotion';
 import PaymentPanel from './PaymentPanel';
 import { paymentText, money, type Payment } from '../lib/payment';
 import { postCreditSale } from '../lib/firebase';
@@ -2826,6 +2827,9 @@ export default function PosTab({
             </div>
 
             <div className="pos-receipt-wrap">
+              {freshReceipt && receiptPreview.payment && (
+                <PaymentMotion payment={receiptPreview.payment} creditConfirmed={Number.isFinite(ledger)} />
+              )}
               <div className="pos-thermal-paper">
                 <div style={{ fontWeight: 'bold', fontSize: 15, textAlign: 'center', letterSpacing: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 5 }}>
                   {brand.logo && <img src={brand.logo} alt="" style={{ height: 22, width: 'auto' }} />}

@@ -1,3 +1,4 @@
+import PaymentMotion from './PaymentMotion';
 import { useEffect, useMemo, useState } from 'react';
 import { subscribeToKhata, khataKey, isFirebaseReady, type KhataAccount } from '../lib/firebase';
 import { qrDataUrl, upiPayLink } from '../lib/upiQr';
@@ -73,7 +74,11 @@ export default function PaymentPanel(props: Props) {
     <header><button type="button" disabled={props.busy} onClick={props.onClose} aria-label="Back to checkout">←</button>
       <strong>Collect Payment</strong><small>RGVB</small></header>
     <fieldset disabled={props.busy}>
-      <div className="pay-line blue"><span>Amount due<small>{props.count} {props.count === 1 ? 'item' : 'items'}</small></span><b>{money(props.total)}</b></div>
+      <div className="pay-line blue pm-due">
+        <span>Amount due<small>{props.count} {props.count === 1 ? 'item' : 'items'}</small></span>
+        <PaymentMotion method={method} />
+        <b>{money(props.total)}</b>
+      </div>
       <div className="pay-tabs">{methods.map((m,i) =>
         <button type="button" key={m} aria-pressed={m === method} onClick={() => {setMethod(m); setVerified('');}}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d={icons[i]}/></svg>{m}</button>)}</div>
