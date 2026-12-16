@@ -36,3 +36,107 @@
 .pay-receipt.due{background:#fff3db;color:#774305}
 @media(prefers-reduced-motion:no-preference){.rg-pay,.pay-receipt{animation:rgvbCheckout 180ms ease-out}}
 .pos-shell .ck-compact.pay-open > :not(.rg-pay) {display:none}
+
+/* Payment details share the existing scroll area and sticky action. */
+.rg-pay .pm-due > b {
+  font-size: clamp(27px, 8vw, 30px);
+  font-variant-numeric: tabular-nums;
+}
+.rg-pay .pay-methods {
+  position: relative;
+  gap: 0;
+  padding: 4px;
+  border-radius: 14px;
+  background: #eff4fc;
+}
+.rg-pay .pay-slide {
+  position: absolute;
+  inset: 4px auto 4px 4px;
+  width: calc((100% - 8px) / 4);
+  border-radius: 11px;
+  background: #1948c1;
+  box-shadow: 0 2px 5px #10357d20;
+  pointer-events: none;
+}
+.rg-pay .pay-methods button,
+.rg-pay .pay-methods button[aria-pressed=true] {
+  position: relative;
+  background: transparent;
+  border: 0;
+  padding: 7px 1px;
+}
+.rg-pay .pay-breakdown {
+  background: #f2f6ff;
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+.rg-pay .pay-parts {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  color: #056649;
+  font-weight: 600;
+}
+.rg-pay .pay-parts span:last-child { color: #1745b5; text-align: right; }
+.rg-pay .pay-parts strong {
+  display: block;
+  font-size: 19px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.rg-pay .pay-track {
+  margin-top: 9px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #1948c1;
+}
+.rg-pay .pay-track > div {
+  height: 7px;
+  background: #07835e;
+  transform-origin: left;
+}
+.rg-pay .pay-account {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+}
+.rg-pay .pay-avatar {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border-radius: 50%;
+  background: #e7efff;
+}
+.rg-pay .pay-avatar svg { width: 21px; margin: 0; }
+.rg-pay .pay-contact { flex: 1; overflow-wrap: anywhere; }
+.rg-pay .pay-contact small { font-weight: 500; color: #526482; }
+.rg-pay .pay-account[aria-pressed=true] {
+  background: #effbf6;
+  border-color: #07835e;
+}
+.rg-pay .pay-selected { color: #03634c; font-size: 14px; }
+.rg-pay footer button[aria-busy=true]::before {
+  content: '';
+  display: inline-block;
+  vertical-align: -2px;
+  width: 14px;
+  height: 14px;
+  margin-right: 9px;
+  border-radius: 50%;
+  border: 2px solid #ffffff77;
+  border-top-color: white;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .rg-pay .pay-slide, .rg-pay .pay-track > div { transition: transform 155ms ease-out; }
+  .rg-pay .pay-methods button { transition: color 130ms ease; }
+  .rg-pay .pay-change { animation: payAmountIn 140ms ease-out; }
+  .rg-pay footer button { transition: transform 100ms ease-out; }
+  .rg-pay footer button:enabled:active { transform: scale(.985); }
+  .rg-pay footer button[aria-busy=true]::before { animation: paySaving .8s linear infinite; }
+}
+@keyframes payAmountIn { from { transform: translateY(2px); opacity: .7; } }
+@keyframes paySaving { to { transform: rotate(1turn); } }

@@ -1,11 +1,11 @@
 /* The full-size artwork is scaled inside a clipped, non-interactive viewport. */
 .pm-stage {
-  --pm-scale: .35;
+  --pm-scale: .42;
   display: grid;
   grid-template: 100% / 100%;
   place-items: center;
   width: 82px;
-  height: 64px;
+  height: 74px;
   pointer-events: none;
   overflow: hidden;
   isolation: isolate;
@@ -16,6 +16,9 @@
 .rg-pay .pm-due > b { margin-left: auto; overflow-wrap: anywhere; }
 .rg-pay .pm-due > .pm-stage { flex: 1 1 0; min-width: 0; margin-inline: auto; container: pm-preview / inline-size; }
 
+@container pm-preview (max-width: 96px) {
+  .pm-stage .pm-art { --pm-scale: .33; }
+}
 @container pm-preview (max-width: 70px) {
   .pm-stage .pm-art { --pm-scale: .25; }
 }
@@ -33,7 +36,7 @@
 }
 
 @media (max-width: 355px), (max-height: 640px) {
-  .pm-stage { --pm-scale: .29; height: 54px; }
+  .pm-stage { --pm-scale: .34; height: 60px; }
   .pm-stage.pm-done { --pm-scale: .39; height: 72px; }
 }
 @media print { .pm-stage { display: none; } }
