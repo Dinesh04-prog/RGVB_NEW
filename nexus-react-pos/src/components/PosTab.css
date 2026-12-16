@@ -5362,15 +5362,6 @@
   .rgvb-categories button[aria-pressed=true] span { animation: rgvbConfirm 240ms ease-out; }
 }
 
-/* Reuse the category artwork only while a product photo is unavailable. */
-.rgvb-category-photo {
-  display: block;
-  height: 96%;
-  aspect-ratio: 1;
-  max-width: 100%;
-  background: url('./categories.webp') no-repeat 0 0 / 300% 300%;
-  mix-blend-mode: multiply;
-}
 .rgvb-categories button[aria-pressed=true] {
   background: var(--pos-primary);
   color: white;

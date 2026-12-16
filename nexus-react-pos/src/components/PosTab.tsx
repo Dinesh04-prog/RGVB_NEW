@@ -1097,15 +1097,6 @@ export default function PosTab({
         />
       );
     }
-    const id = categoryIndex.get(item.id);
-    if (id && id < 10) {
-      return (
-        <span className="rgvb-category-photo" role="img"
-          aria-label={`${categories[id]} • प्रातिनिधिक चित्र`}
-          style={{ backgroundPosition: `${((id - 1) % 3) * 50}% ${Math.floor((id - 1) / 3) * 50}%` }}
-        />
-      );
-    }
     return <span className="pos-card-ph">{placeholderText(names.eng, names.marathi)}</span>;
   };
 
