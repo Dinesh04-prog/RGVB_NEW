@@ -319,6 +319,21 @@ export default function PosTab({
   const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
   const [mobileFrame, setMobileFrame] = useState(false);
   const [subTab, setSubTab] = useState<PosBottomTab>('billing');
+  const catalogRef = useRef<HTMLElement>(null);
+  const scrollAnchor = useRef(0);
+  const [compact, setCompact] = useState(false);
+  const handleCatalogScroll = (event: React.UIEvent<HTMLElement>) => {
+    const y = Math.max(0, event.currentTarget.scrollTop);
+    if (y <= 8 || y < scrollAnchor.current - 24) {
+      setCompact(false);
+      scrollAnchor.current = y;
+    } else if (y > scrollAnchor.current + 24) {
+      if (y > 84 && event.currentTarget.scrollHeight - event.currentTarget.clientHeight > 200) {
+        setCompact(true);
+      }
+      scrollAnchor.current = y;
+    }
+  };
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [reportsOpen, setReportsOpen] = useState(false);
@@ -462,6 +477,11 @@ export default function PosTab({
 
   // Search pipeline matching App.tsx's billing search (search_key, barcode, Hinglish->Marathi, Fuse)
   const [category, setCategory] = useState(0);
+  useLayoutEffect(() => {
+    scrollAnchor.current = 0;
+    setCompact(false);
+    if (catalogRef.current) catalogRef.current.scrollTop = 0;
+  }, [category, searchQuery, subTab]);
   const categoryIndex = useMemo(
     () => new Map(inventory.map(item => [item.id, categoryFor(item)] as const)),
     [inventory],
@@ -1077,6 +1097,15 @@ export default function PosTab({
         />
       );
     }
+    const id = categoryIndex.get(item.id);
+    if (id && id < 10) {
+      return (
+        <span className="rgvb-category-photo" role="img"
+          aria-label={`${categories[id]} • प्रातिनिधिक चित्र`}
+          style={{ backgroundPosition: `${((id - 1) % 3) * 50}% ${Math.floor((id - 1) / 3) * 50}%` }}
+        />
+      );
+    }
     return <span className="pos-card-ph">{placeholderText(names.eng, names.marathi)}</span>;
   };
 
@@ -1235,7 +1264,8 @@ export default function PosTab({
   };
 
   return (
-    <div className={`pos-shell${mobileFrame ? ' pos-mobile-frame' : ''}`}>
+    <div data-catalog={subTab === 'billing' || undefined} data-compact={compact || undefined}
+      className={`pos-shell${mobileFrame ? ' pos-mobile-frame' : ''}`}>
       {/* Blue Top Header with Search, Barcode & Profile */}
       <header className="pos-header">
         <div className="pos-header-top">
@@ -1458,7 +1488,8 @@ export default function PosTab({
       {toastMessage && <div className="pos-toast">{toastMessage}</div>}
 
       {/* Main Content */}
-      <main className="pos-main">
+      <main className="pos-main" ref={catalogRef}
+        onScroll={subTab === 'billing' ? handleCatalogScroll : undefined}>
         {subTab === 'billing' && (
           <>
             <div className="pos-catalog-header">
@@ -1501,7 +1532,11 @@ export default function PosTab({
                   <span aria-hidden="true" style={id > 0 && id < 10 ? {
                     backgroundPosition: `${((id - 1) % 3) * 50}% ${Math.floor((id - 1) / 3) * 50}%`,
                   } : undefined}>
-                    {id === 0 ? '⊞' : id === 10 ? '•••' : null}
+                    {id === 0 ? (
+                      <svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                        <path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z" />
+                      </svg>
+                    ) : id === 10 ? '•••' : null}
                   </span>
                   {label}
                 </button>

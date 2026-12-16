@@ -5361,3 +5361,84 @@
   .rgvb-categories button { transition: background-color 160ms, border-color 160ms; }
   .rgvb-categories button[aria-pressed=true] span { animation: rgvbConfirm 240ms ease-out; }
 }
+
+/* Reuse the category artwork only while a product photo is unavailable. */
+.rgvb-category-photo {
+  display: block;
+  height: 96%;
+  aspect-ratio: 1;
+  max-width: 100%;
+  background: url('./categories.webp') no-repeat 0 0 / 300% 300%;
+  mix-blend-mode: multiply;
+}
+.rgvb-categories button[aria-pressed=true] {
+  background: var(--pos-primary);
+  color: white;
+}
+.rgvb-categories button[aria-pressed=true] span:not(:empty) { color: white; }
+.rgvb-categories button[aria-pressed=true] span:empty {
+  background-color: white;
+  mix-blend-mode: normal;
+  border-radius: 50%;
+}
+@media screen and (max-width: 992px) {
+  .pos-shell[data-catalog] {
+    height: 100vh;
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .pos-shell[data-catalog] .pos-header { flex: none; }
+  .pos-shell[data-catalog] .pos-main {
+    min-height: 0;
+    overflow-y: auto;
+    overflow-anchor: none;
+    padding-bottom: 16px;
+    scroll-padding-top: 80px;
+  }
+  .pos-shell[data-catalog] .pos-main > * { flex-shrink: 0; }
+  .pos-shell[data-catalog] .rgvb-categories {
+    position: sticky;
+    top: 0;
+    z-index: 12;
+    background: white;
+  }
+  .pos-shell[data-catalog] .pos-bottom-nav {
+    flex: none;
+    position: relative;
+    inset: auto;
+    border-radius: 0;
+    background: white;
+    padding-bottom: calc(6px + env(safe-area-inset-bottom, 0px));
+    box-shadow: 0 -2px 10px #0f256e0d;
+  }
+  .pos-shell[data-catalog] .pos-view-cart-pill {
+    position: relative;
+    inset: auto;
+    align-self: center;
+    transform: none;
+    margin: 4px auto;
+    animation: none;
+  }
+  .pos-shell[data-catalog] .pos-brand-sub { font-size: 13px; }
+  .pos-shell[data-catalog] .pos-card-name-input { font-weight: 700; }
+  .pos-shell[data-catalog] :is(.pos-header-top,.pos-quick-toolbar) {
+    overflow: hidden;
+    max-height: 140px;
+  }
+  .pos-shell[data-compact] .pos-header:not(:focus-within) :is(.pos-header-top,.pos-quick-toolbar) {
+    max-height: 0;
+    min-height: 0;
+    padding-block: 0;
+    visibility: hidden;
+  }
+  .pos-shell[data-compact] .pos-header:not(:focus-within) .pos-search-wrap {
+    padding: 7px 10px 7px 56px;
+  }
+}
+@media screen and (max-width: 992px) and (prefers-reduced-motion: no-preference) {
+  .pos-shell[data-catalog] :is(.pos-header-top,.pos-quick-toolbar,.pos-search-wrap) {
+    transition: max-height 180ms ease, padding 180ms ease, visibility 180ms;
+  }
+  .pos-shell[data-catalog] .pos-view-cart-pill { animation: rgvbCheckout 160ms ease-out; }
+}
