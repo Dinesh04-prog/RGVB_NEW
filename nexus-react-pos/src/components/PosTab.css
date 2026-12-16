@@ -5178,3 +5178,65 @@
     display: none !important;
   }
 }
+/* Catalog feedback stays out of the billing layout. */
+.pos-flight {
+  position: fixed;
+  z-index: 31;
+  width: 32px;
+  height: 32px;
+  box-sizing: border-box;
+  border: 2px solid white;
+  border-radius: 50%;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: #059669;
+  color: white;
+  font: bold 21px/1 sans-serif;
+  box-shadow: 0 4px 12px #04785744;
+  pointer-events: none;
+}
+.pos-flight img { width: 100%; height: 100%; object-fit: cover; }
+.pos-view-cart-pill .pos-pill-sub { color: #fff; white-space: normal; overflow-wrap: anywhere; }
+.pos-pill-text { min-width: 0; }
+.pos-pill-arrow { flex-shrink: 0; }
+.pos-shell .pos-card-add-btn {
+  background: linear-gradient(120deg, #fff, #ecfdf5);
+  color: var(--pos-secondary-deep);
+}
+.pos-card-add-btn::before { content: '+'; margin-right: 4px; }
+.pos-shell .pos-cell-stepper { background: linear-gradient(120deg, var(--pos-secondary), var(--pos-secondary-deep)); }
+
+@keyframes rgvbStep {
+  from { opacity: .55; transform: scaleX(.78); }
+  65% { transform: scaleX(1.035); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes rgvbRise {
+  from { opacity: 0; transform: translateX(-50%) translateY(14px) scale(.94); }
+  to { opacity: 1; transform: translateX(-50%); }
+}
+@keyframes rgvbCheckout {
+  from { opacity: .65; translate: 0 20px; }
+  to { opacity: 1; translate: 0 0; }
+}
+@media screen and (prefers-reduced-motion: no-preference) {
+  .pos-cell-stepper { animation: rgvbStep 210ms ease-out; }
+  .pos-view-cart-pill { animation: rgvbRise 200ms ease-out; }
+  .pos-checkout-overlay { animation: rgvbCheckout 190ms ease-out; }
+  .pos-card-fav-btn.active svg, .pos-nav-item.active svg { animation: rgvbStep 220ms ease-out; }
+  .pos-shell :is(.pos-card-add-btn, .pos-cell-step-btn, .pos-ck-qty-stepper button) {
+    transition: scale 100ms ease-out, background-color 120ms ease;
+  }
+  .pos-shell :is(.pos-card-add-btn, .pos-cell-step-btn, .pos-ck-qty-stepper button):active {
+    scale: .94;
+    background-color: #065f4633;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pos-shell .pos-checkout-overlay, .pos-shell .pos-view-cart-pill {
+    animation: none;
+    transition: none;
+  }
+  .pos-flight { display: none; }
+}
