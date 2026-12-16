@@ -1,3 +1,4 @@
+import { categories, categoryFor } from '../lib/catalogCategories';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Fuse from 'fuse.js';
 import localforage from 'localforage';
@@ -460,7 +461,12 @@ export default function PosTab({
   }, [cart]);
 
   // Search pipeline matching App.tsx's billing search (search_key, barcode, Hinglish->Marathi, Fuse)
-  const filteredProducts = useMemo(() => {
+  const [category, setCategory] = useState(0);
+  const categoryIndex = useMemo(
+    () => new Map(inventory.map(item => [item.id, categoryFor(item)] as const)),
+    [inventory],
+  );
+  const searchResults = useMemo(() => {
     const raw = searchQuery.trim();
     if (!raw) {
       return [...inventory].sort((a, b) => {
@@ -603,6 +609,13 @@ export default function PosTab({
     }
     return merged;
   }, [searchQuery, inventory, fuse, brandIndex, cartById, favoriteIds]);
+
+  const filteredProducts = useMemo(
+    () => subTab === 'billing' && category
+      ? searchResults.filter(item => categoryIndex.get(item.id) === category)
+      : searchResults,
+    [categoryIndex, category, searchResults, subTab],
+  );
 
   const displayedProducts = useMemo(
     () => filteredProducts.slice(0, visibleLimit),
@@ -1473,7 +1486,36 @@ export default function PosTab({
               </div>
             </div>
 
-        {displayedProducts.length === 0 ? (
+            <div className="rgvb-categories" role="group" aria-label="उत्पादन प्रकार">
+              {categories.map((label, id) => (
+                <button
+                  type="button"
+                  key={label}
+                  aria-pressed={category === id}
+                  onClick={(event) => {
+                    setCategory(id);
+                    setVisibleLimit(PAGE_SIZE);
+                    event.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                  }}
+                >
+                  <span aria-hidden="true" style={id > 0 && id < 10 ? {
+                    backgroundPosition: `${((id - 1) % 3) * 50}% ${Math.floor((id - 1) / 3) * 50}%`,
+                  } : undefined}>
+                    {id === 0 ? '⊞' : id === 10 ? '•••' : null}
+                  </span>
+                  {label}
+                </button>
+              ))}
+            </div>
+        {displayedProducts.length === 0 && category !== 0 ? (
+          <div className="pos-empty-state">
+            <p>या प्रकारात उत्पादने सापडली नाहीत.</p>
+            <button type="button" className="pos-btn-primary-green"
+              onClick={() => { setCategory(0); setVisibleLimit(PAGE_SIZE); }}>
+              सर्व प्रकार पहा
+            </button>
+          </div>
+        ) : displayedProducts.length === 0 ? (
           <div className="pos-empty-state">
             <div>
               {searchQuery.trim()
@@ -2708,3 +2750,4 @@ export default function PosTab({
     </div>
   );
 }
+
