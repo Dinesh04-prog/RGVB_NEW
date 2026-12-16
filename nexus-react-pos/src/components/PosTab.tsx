@@ -248,11 +248,11 @@ function animateCartAdd(button: HTMLButtonElement) {
   const start = button.getBoundingClientRect();
   const photo = button.closest('.pos-card')?.querySelector<HTMLImageElement>('.pos-card-media img');
   requestAnimationFrame(() => {
-    const target = shell?.querySelector<HTMLElement>('.pos-pill-arrow');
+    const target = shell?.querySelector<HTMLElement>('.pos-basket');
     if (!target?.isConnected) return;
     const end = target.getBoundingClientRect();
     const dx = end.left + end.width / 2 - start.left - start.width / 2;
-    const dy = end.top + end.height / 2 - start.top - start.height / 2;
+    const dy = end.top + end.height * .25 - start.top - start.height / 2;
     const chip = document.createElement('span');
     chip.className = 'pos-flight';
     chip.setAttribute('aria-hidden', 'true');
@@ -275,10 +275,16 @@ function animateCartAdd(button: HTMLButtonElement) {
     flight.oncancel = () => chip.remove();
     flight.onfinish = () => {
       chip.remove();
-      if (target.isConnected) target.animate(
-        [{ transform: 'scale(1)' }, { transform: 'scale(1.16)' }, { transform: 'scale(1)' }],
-        190,
-      );
+      if (!target.isConnected) return;
+      // Settle once, even when several products arrive in quick succession.
+      target.getAnimations().forEach((animation) => animation.cancel());
+      target.animate([
+        { transform: 'none' },
+        { transform: 'translateY(2px) scale(1.08, .9)' },
+        { transform: 'translateY(-4px) rotate(-7deg)' },
+        { transform: 'rotate(3deg)' },
+        { transform: 'none' },
+      ], { duration: 280, easing: 'ease-out' });
     };
   });
 }
@@ -1842,23 +1848,22 @@ export default function PosTab({
           className="pos-view-cart-pill"
           onClick={() => setCheckoutOpen(true)}
         >
-          <div className="pos-pill-thumbs">
-            {cart.slice(0, 2).map((c) => {
-              const inv = inventoryMap.get(c.id);
-              const imgSrc = cardDrafts[c.id]?.image ?? inv?.image;
-              const hasImg = !!imgSrc && !brokenImages[c.id];
-              const names = inv ? itemNameFields(inv) : { eng: c.name, marathi: c.name };
-              return (
-                <div key={c.id} className="pos-pill-thumb">
-                  {hasImg ? (
-                    <img src={imgSrc} alt="" />
-                  ) : (
-                    <span>{placeholderText(names.eng, names.marathi)}</span>
-                  )}
-                </div>
-              );
-            })}
-          </div>
+          <span className="pos-basket" aria-hidden="true">
+            <span className="pos-basket-load">
+              {cart.slice(-3).map(({ id }) => {
+                const photo = cardDrafts[id]?.image ?? inventoryMap.get(id)?.image;
+                return (
+                  <span key={id} className="pos-basket-pack">
+                    {photo && !brokenImages[id] && (
+                      <img key={photo} src={photo} alt="" onError={(event) => { event.currentTarget.hidden = true; }} />
+                    )}
+                  </span>
+                );
+              })}
+            </span>
+            <span className="pos-basket-front" />
+            <span className="pos-basket-rim" />
+          </span>
           <div className="pos-pill-text">
             <span className="pos-pill-title">View cart</span>
             <span className="pos-pill-sub" aria-live="polite" aria-atomic="true">
