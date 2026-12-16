@@ -236,6 +236,48 @@ const AutoGrowTextarea: React.FC<
   );
 };
 
+// Capture the origin before React replaces ADD with the quantity control.
+function animateCartAdd(button: HTMLButtonElement) {
+  if (!button.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const shell = button.closest('.pos-shell');
+  const start = button.getBoundingClientRect();
+  const photo = button.closest('.pos-card')?.querySelector<HTMLImageElement>('.pos-card-media img');
+  requestAnimationFrame(() => {
+    const target = shell?.querySelector<HTMLElement>('.pos-pill-arrow');
+    if (!target?.isConnected) return;
+    const end = target.getBoundingClientRect();
+    const dx = end.left + end.width / 2 - start.left - start.width / 2;
+    const dy = end.top + end.height / 2 - start.top - start.height / 2;
+    const chip = document.createElement('span');
+    chip.className = 'pos-flight';
+    chip.setAttribute('aria-hidden', 'true');
+    chip.style.left = start.left + start.width / 2 - 16 + 'px';
+    chip.style.top = start.top + start.height / 2 - 16 + 'px';
+    if (photo?.naturalWidth) {
+      const image = new Image();
+      image.src = photo.currentSrc;
+      chip.append(image);
+    } else {
+      chip.textContent = '+';
+    }
+    // Use viewport coordinates outside the transformed cart button.
+    document.body.append(chip);
+    const flight = chip.animate([
+      { transform: 'scale(.65)' },
+      { transform: `translate(${dx * .45}px, ${dy * .45 - 36}px) scale(1)`, offset: .45 },
+      { transform: `translate(${dx}px, ${dy}px) scale(.35)`, opacity: 0 },
+    ], { duration: 340, easing: 'ease-in-out' });
+    flight.oncancel = () => chip.remove();
+    flight.onfinish = () => {
+      chip.remove();
+      if (target.isConnected) target.animate(
+        [{ transform: 'scale(1)' }, { transform: 'scale(1.16)' }, { transform: 'scale(1)' }],
+        190,
+      );
+    };
+  });
+}
+
 export default function PosTab({
   inventory,
   fuse,
@@ -1086,7 +1128,10 @@ export default function PosTab({
                 type="button"
                 className="pos-card-add-btn"
                 aria-label={`Add ${name}`}
-                onClick={() => updateCartQty(item, 1)}
+                onClick={(event) => {
+                  updateCartQty(item, 1);
+                  animateCartAdd(event.currentTarget);
+                }}
               >
                 ADD
               </button>
@@ -1114,7 +1159,10 @@ export default function PosTab({
                   type="button"
                   className="pos-cell-step-btn"
                   aria-label={`Increase ${name}`}
-                  onClick={() => updateCartQty(item, 1)}
+                  onClick={(event) => {
+                    updateCartQty(item, 1);
+                    animateCartAdd(event.currentTarget);
+                  }}
                 >
                   +
                 </button>
@@ -1597,8 +1645,8 @@ export default function PosTab({
           </div>
           <div className="pos-pill-text">
             <span className="pos-pill-title">View cart</span>
-            <span className="pos-pill-sub">
-              {cart.length} {cart.length === 1 ? 'item' : 'items'}
+            <span className="pos-pill-sub" aria-live="polite" aria-atomic="true">
+              {cart.length} {cart.length === 1 ? 'item' : 'items'} · ₹{formatMoney(totals.total)}
             </span>
           </div>
           <div className="pos-pill-arrow" aria-hidden="true">
