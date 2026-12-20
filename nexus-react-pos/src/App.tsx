@@ -66,6 +66,56 @@ export default function App() {
     getDeviceLetter().catch(() => { });
     backupSalesToCloud().then(refreshCloudBills);
   }, []);
+
+  // Dismiss mobile soft keyboard whenever the user scrolls, swipes, or taps outside the active input
+  useEffect(() => {
+    const isEditable = (el: Element | null): el is HTMLElement =>
+      !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT');
+
+    let touchStartY = 0;
+
+    const onScroll = (e: Event) => {
+      const active = document.activeElement;
+      if (!isEditable(active)) return;
+      if (e.target instanceof Node && active.contains(e.target)) return;
+      active.blur();
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      touchStartY = e.touches[0]?.clientY ?? 0;
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      const active = document.activeElement;
+      if (!isEditable(active)) return;
+      const dy = Math.abs((e.touches[0]?.clientY ?? touchStartY) - touchStartY);
+      if (dy < 10) return;
+      if (e.target instanceof Element && e.target.closest('.pos-chaudakhadi-bar')) return;
+      active.blur();
+    };
+
+    const onPointerDown = (e: Event) => {
+      const active = document.activeElement;
+      if (!isEditable(active)) return;
+      const target = e.target;
+      if (!(target instanceof Element)) return;
+      if (active === target || active.contains(target)) return;
+      // Keep focus if tapping another input or the Chaudakhadi search keypad
+      if (target.closest('input, textarea, select, .pos-chaudakhadi-bar')) return;
+      active.blur();
+    };
+
+    window.addEventListener('scroll', onScroll, { passive: true, capture: true });
+    document.addEventListener('touchstart', onTouchStart, { passive: true, capture: true });
+    document.addEventListener('touchmove', onTouchMove, { passive: true, capture: true });
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      window.removeEventListener('scroll', onScroll, true);
+      document.removeEventListener('touchstart', onTouchStart, true);
+      document.removeEventListener('touchmove', onTouchMove, true);
+      document.removeEventListener('pointerdown', onPointerDown, true);
+    };
+  }, []);
   const [activeTab, setActiveTab] = useState("billing");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [inventory, setInventory] = useState<InventoryItem[]>([]);

@@ -961,6 +961,13 @@
   color: #FFFFFF;
 }
 
+.pos-hdr-icon-btn.ckd.active {
+  background: #FFFFFF;
+  border-color: #FFFFFF;
+  color: var(--pos-primary);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.18);
+}
+
 .pos-hdr-icon-badge {
   position: absolute;
   top: -4px;
@@ -1178,6 +1185,81 @@
 
 .pos-scan-btn:hover {
   background: var(--pos-surface-low);
+}
+
+/* Chaudakhadi (चौदाखडी) Marathi Keypad Strip */
+.pos-chaudakhadi-bar {
+  margin-top: 8px;
+  padding: 8px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.6);
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pos-ckd-bases {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.pos-ckd-base-btn {
+  min-width: 30px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 9999px;
+  border: 1px solid #CBD5E1;
+  background: #F1F5F9;
+  color: #334155;
+  font-family: 'Noto Sans Devanagari', sans-serif;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.pos-ckd-base-btn.active {
+  background: var(--pos-primary);
+  border-color: var(--pos-primary);
+  color: #FFFFFF;
+}
+
+.pos-ckd-pills {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.pos-ckd-pill {
+  height: 36px;
+  padding: 0 2px;
+  border-radius: 9px;
+  border: 1px solid #DCE4F5;
+  background: #F8FAFF;
+  color: #0F172A;
+  font-family: 'Noto Sans Devanagari', sans-serif;
+  font-size: 15px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 100ms ease, transform 90ms ease, border-color 100ms ease;
+}
+
+.pos-ckd-pill:hover {
+  background: #E5EEFF;
+  border-color: var(--pos-primary);
+  color: var(--pos-primary);
+}
+
+.pos-ckd-pill:active {
+  transform: scale(0.93);
+  background: var(--pos-primary);
+  color: #FFFFFF;
 }
 
 /* Main catalog */
@@ -3201,7 +3283,7 @@
 
   .pos-header-right {
     margin-left: auto;
-    gap: 0;
+    gap: 8px;
   }
 
   .pos-profile-btn {
@@ -4606,6 +4688,37 @@
   font-size: 14px;
   font-weight: 700;
   flex-shrink: 0;
+}
+
+/* Settings Toggle Switch */
+.pos-toggle-switch {
+  width: 44px;
+  height: 24px;
+  border-radius: 9999px;
+  background: #CBD5E1;
+  padding: 2px;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  transition: background 160ms ease;
+}
+
+.pos-toggle-switch.on {
+  background: var(--pos-secondary);
+}
+
+.pos-toggle-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  background: #FFFFFF;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.24);
+  transform: translateX(0);
+  transition: transform 160ms ease;
+}
+
+.pos-toggle-switch.on .pos-toggle-thumb {
+  transform: translateX(20px);
 }
 
 .pos-prof-signout {

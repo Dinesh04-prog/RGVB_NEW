@@ -118,6 +118,10 @@ object BitmapPrinter {
             canvas.drawText(fmtNum(amt),  COL_AMT,  numY, numPaint)
 
             y += rowH
+            if (i < items.length() - 1) {
+                canvas.drawLine(MARGIN + 40f, y + 4f, PAPER_W - MARGIN - 40f, y + 4f, line)
+                y += 10f
+            }
         }
 
         y = divider(canvas, line, y)

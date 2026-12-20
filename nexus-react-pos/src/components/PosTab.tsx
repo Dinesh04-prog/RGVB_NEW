@@ -2,7 +2,6 @@ import PaymentMotion from './PaymentMotion';
 import PaymentPanel from './PaymentPanel';
 import { paymentText, money, type Payment } from '../lib/payment';
 import { postCreditSale } from '../lib/firebase';
-import { categories, categoryFor } from '../lib/catalogCategories';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Fuse from 'fuse.js';
 import localforage from 'localforage';
@@ -17,7 +16,13 @@ import {
   parseUserQuery,
   scoreCandidate,
   translateHinglishToMarathi,
+  transliterateDevanagariToLatin,
 } from '../lib/phonetic';
+import {
+  buildChaudakhadi,
+  getChaudakhadiForQuery,
+  stripMarathiMatras,
+} from '../lib/chaudakhadi';
 import {
   getUnitMultiplier,
   isDozenUnit,
@@ -404,6 +409,17 @@ export default function PosTab({
   toastMessage,
 }: PosTabProps) {
   const [searchQuery, setSearchQuery] = useState('');
+  const [chaudakhadiEnabled, setChaudakhadiEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('pos_chaudakhadi_enabled') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [selectedChaudakhadiBase, setSelectedChaudakhadiBase] = useState<string | null>(null);
+  const [chaudakhadiOpen, setChaudakhadiOpen] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchWrapRef = useRef<HTMLDivElement>(null);
   const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
   const [mobileFrame, setMobileFrame] = useState(false);
   const [subTab, setSubTab] = useState<PosBottomTab>('billing');
@@ -570,6 +586,26 @@ export default function PosTab({
     }).catch(() => {});
   }, []);
 
+  // Dismiss Chaudakhadi keypad & soft keyboard on scroll or outside tap
+  useEffect(() => {
+    if (!chaudakhadiOpen) return;
+    const dismiss = (target: EventTarget | null) => {
+      if (target instanceof Node && searchWrapRef.current?.contains(target)) return;
+      setChaudakhadiOpen(false);
+      if (document.activeElement === searchInputRef.current) {
+        searchInputRef.current?.blur();
+      }
+    };
+    const onPointerDown = (e: Event) => dismiss(e.target);
+    const onScroll = (e: Event) => dismiss(e.target);
+    document.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('scroll', onScroll, { passive: true, capture: true });
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('scroll', onScroll, true);
+    };
+  }, [chaudakhadiOpen]);
+
   const inventoryMap = useMemo(() => {
     const map = new Map<string, PosInventoryItem>();
     for (const item of inventory) map.set(item.id, item);
@@ -583,16 +619,11 @@ export default function PosTab({
   }, [cart]);
 
   // Search pipeline matching App.tsx's billing search (search_key, barcode, Hinglish->Marathi, Fuse)
-  const [category, setCategory] = useState(0);
   useLayoutEffect(() => {
     scrollAnchor.current = 0;
     setCompact(false);
     if (catalogRef.current) catalogRef.current.scrollTop = 0;
-  }, [category, searchQuery, subTab]);
-  const categoryIndex = useMemo(
-    () => new Map(inventory.map(item => [item.id, categoryFor(item)] as const)),
-    [inventory],
-  );
+  }, [searchQuery, subTab]);
   const searchResults = useMemo(() => {
     const raw = searchQuery.trim();
     if (!raw) {
@@ -612,137 +643,162 @@ export default function PosTab({
     const q = raw.toLowerCase();
     const normQ0 = normalizeForSearch(q);
 
-    // Exact barcode / ID / search_key fast path
-    const fastMatches = inventory.filter((item) => {
+    // 1. Exact barcode / ID fast path (unique identifiers only)
+    const exactIdOrBarcode = inventory.filter((item) => {
       const barcode = (item.barcode || '').trim().toLowerCase();
       const id = (item.id || '').trim().toLowerCase();
-      const key = String(item.search_key || '').trim().toLowerCase();
-      if (barcode && barcode === q) return true;
-      if (id === q) return true;
-      if (key && (key === q || key.startsWith(q) || (normQ0 && normQ0 !== q && (key === normQ0 || key.startsWith(normQ0))))) {
-        return true;
-      }
-      return false;
+      return (barcode && barcode === q) || id === q;
     });
-    if (fastMatches.length > 0) {
-      return [...fastMatches].sort(
-        (a, b) => String(a.search_key || '').length - String(b.search_key || '').length,
-      );
+    if (exactIdOrBarcode.length > 0) {
+      return exactIdOrBarcode;
     }
 
-    if (!fuse) return [];
-
+    // 2. Build query variants (raw, Hinglish->Marathi, normalized, Devanagari->Latin, word-level)
     const parsed = parseUserQuery(raw, brandIndex);
     const hasSignals = !!(parsed.brandHint || parsed.unitHint || parsed.priceHint);
-    if (hasSignals) {
-      const nameQ = parsed.cleanQuery || '';
-      const buildVariants = (text: string): Set<string> => {
-        const v = new Set<string>();
-        if (!text) return v;
-        v.add(text);
-        const mr = translateHinglishToMarathi(text);
-        if (mr && mr !== text) v.add(mr);
-        const nr = normalizeForSearch(text);
-        if (nr && nr !== text) v.add(nr);
-        for (const word of text.split(/\s+/).filter((w) => w.length >= 2)) {
-          const d = HINGLISH_TO_MARATHI[word.toLowerCase()];
-          if (d) {
-            v.add(d);
-            v.add(text.replace(word, d));
-          }
-        }
-        return v;
-      };
+    const effectiveQ = (hasSignals && parsed.cleanQuery ? parsed.cleanQuery : raw).trim();
+    const eqLower = effectiveQ.toLowerCase();
 
-      let pool: PosInventoryItem[] = [];
-      if (parsed.brandHint) {
-        pool = inventory.filter((item) => {
-          const ib = (item.brand || '').toLowerCase();
-          return ib === parsed.brandHint || ib.startsWith(parsed.brandHint!) || parsed.brandHint!.startsWith(ib);
-        });
-        if (nameQ && pool.length > 0) {
-          const bFuse = new Fuse(pool, {
-            keys: [
-              { name: 'search_key', weight: 3 },
-              { name: 'name_marathi', weight: 2 },
-              { name: 'name', weight: 2 },
-              { name: 'name_eng', weight: 1.5 },
-            ],
-            threshold: 0.5,
-            ignoreLocation: true,
-            shouldSort: true,
-            includeScore: true,
-          });
-          const bSeen = new Set<string>();
-          const bResults: PosInventoryItem[] = [];
-          for (const v of buildVariants(nameQ)) {
-            for (const r of bFuse.search(v, { limit: 30 })) {
-              if (!bSeen.has(r.item.id)) {
-                bSeen.add(r.item.id);
-                bResults.push(r.item);
-              }
-            }
-          }
-          pool = bResults.length > 0 ? bResults : pool;
-        }
-      } else if (nameQ) {
-        const seen = new Set<string>();
-        for (const v of buildVariants(nameQ)) {
-          for (const r of fuse.search(v, { limit: 30 })) {
-            if (!seen.has(r.item.id)) {
-              seen.add(r.item.id);
-              pool.push(r.item);
-            }
-          }
-        }
-      } else {
-        pool = inventory;
-      }
-
-      const scored = pool
-        .map((item) => ({ item, bonus: scoreCandidate(item, parsed) }))
-        .sort((a, b) => b.bonus - a.bonus)
-        .map((s) => s.item);
-      if (scored.length > 0) return scored;
+    const variantSet = new Set<string>([q]);
+    if (eqLower && eqLower !== q) variantSet.add(eqLower);
+    if (normQ0 && normQ0 !== q) variantSet.add(normQ0);
+    const mrFull = translateHinglishToMarathi(raw).trim().toLowerCase();
+    if (mrFull && mrFull !== q) variantSet.add(mrFull);
+    const latFull = transliterateDevanagariToLatin(raw).trim().toLowerCase();
+    if (latFull && latFull !== q) variantSet.add(latFull);
+    if (effectiveQ) {
+      const mrEff = translateHinglishToMarathi(effectiveQ).trim().toLowerCase();
+      if (mrEff) variantSet.add(mrEff);
+      const nrEff = normalizeForSearch(effectiveQ);
+      if (nrEff) variantSet.add(nrEff);
     }
 
-    const words = q.split(/\s+/).filter((w) => w.length >= 2);
-    const marathiQ = translateHinglishToMarathi(raw);
-    const normQ = normalizeForSearch(q);
-    const variants = new Set<string>([raw]);
-    if (marathiQ && marathiQ !== raw) variants.add(marathiQ);
-    if (normQ && normQ !== q) variants.add(normQ);
-    for (const w of words) {
-      const d = HINGLISH_TO_MARATHI[w];
-      if (d) {
-        variants.add(d);
-        variants.add(q.replace(w, d));
-      }
+    const queryTokens = (eqLower || q).split(/\s+/).filter(Boolean);
+    const tokenVariants = queryTokens.map((w) => {
+      const tv = new Set<string>([w]);
+      const dict = HINGLISH_TO_MARATHI[w];
+      if (dict) tv.add(dict.toLowerCase());
+      const mw = translateHinglishToMarathi(w).trim().toLowerCase();
+      if (mw && mw !== w) tv.add(mw);
+      const lw = transliterateDevanagariToLatin(w).trim().toLowerCase();
+      if (lw && lw !== w) tv.add(lw);
       const nw = normalizeForSearch(w);
-      if (nw && nw !== w) variants.add(nw);
-      const mw = translateHinglishToMarathi(w);
-      if (mw && mw !== w) variants.add(mw);
-    }
-    const seen = new Set<string>();
-    const merged: PosInventoryItem[] = [];
-    for (const v of variants) {
-      for (const r of fuse.search(v, { limit: 30 })) {
-        if (!seen.has(r.item.id)) {
-          seen.add(r.item.id);
-          merged.push(r.item);
+      if (nw && nw !== w) tv.add(nw);
+      return Array.from(tv);
+    });
+
+    // 3. Deterministic exact / prefix / multi-word / substring scoring across all inventory
+    const scoreMap = new Map<string, { item: PosInventoryItem; score: number }>();
+
+    for (const item of inventory) {
+      const fields = [
+        item.name_eng,
+        item.name,
+        item.name_marathi,
+        item.full_name_eng,
+        item.brand,
+        item.search_key ? String(item.search_key) : '',
+      ]
+        .map((f) => (f || '').trim().toLowerCase())
+        .filter(Boolean);
+
+      if (fields.length === 0) continue;
+      const joined = fields.join(' ');
+      let best = 0;
+
+      // Tier 1: Exact field match
+      for (const v of variantSet) {
+        if (fields.some((f) => f === v)) {
+          best = Math.max(best, 10000 + (v === q ? 500 : 0));
         }
       }
-      if (merged.length >= 45) break;
+
+      // Tier 2: Prefix match on any field (prefer shorter names)
+      if (best < 10000) {
+        for (const v of variantSet) {
+          const hit = fields.find((f) => f.startsWith(v));
+          if (hit) {
+            best = Math.max(best, 5000 + (v === q ? 200 : 0) - Math.min(hit.length, 60));
+          }
+        }
+      }
+
+      // Tier 3: All query words present across item fields
+      if (best < 5000 && queryTokens.length > 0) {
+        let matchedWords = 0;
+        let wordStartHits = 0;
+        for (const tvList of tokenVariants) {
+          const matchedVariant = tvList.find((tv) => joined.includes(tv));
+          if (matchedVariant) {
+            matchedWords++;
+            if (fields.some((f) => f.split(/\s+/).some((fw) => fw.startsWith(matchedVariant)))) {
+              wordStartHits++;
+            }
+          }
+        }
+        if (matchedWords === queryTokens.length) {
+          best = Math.max(best, 2500 + wordStartHits * 150 - Math.min(fields[0].length, 60));
+        } else if (matchedWords > 0 && queryTokens.length > 1) {
+          best = Math.max(best, 700 + matchedWords * 250 + wordStartHits * 80);
+        }
+      }
+
+      // Tier 4: Substring match for single-word / phrase queries
+      if (best < 2500) {
+        for (const v of variantSet) {
+          if (v.length >= 2 && joined.includes(v)) {
+            best = Math.max(best, 1200 + (v === q ? 150 : 0) - Math.min(fields[0].length, 60));
+          }
+        }
+      }
+
+      // Tier 4.5: Marathi consonant-skeleton match (so "guhu" -> "गुहु" -> "गह" matches "गहू" -> "गह")
+      if (best < 1200) {
+        const qSkel = stripMarathiMatras(mrFull || translateHinglishToMarathi(raw));
+        if (qSkel.length >= 2) {
+          const itemSkel = stripMarathiMatras(item.name_marathi || item.name || '');
+          if (itemSkel && (itemSkel === qSkel || itemSkel.startsWith(qSkel) || itemSkel.includes(qSkel))) {
+            best = Math.max(best, itemSkel === qSkel ? 980 : 880 - Math.min(itemSkel.length, 40));
+          }
+        }
+      }
+
+      if (best > 0) {
+        if (hasSignals) best += scoreCandidate(item, parsed) * 5;
+        if (favoriteIds.has(item.id)) best += 20;
+        if ((item.price || 0) > 0) best += 10;
+        scoreMap.set(item.id, { item, score: best });
+      }
     }
-    return merged;
+
+    // 4. Add Fuse.js fuzzy matches for typo tolerance
+    if (fuse) {
+      const fuseVariants = new Set<string>([raw, ...variantSet]);
+      for (const w of queryTokens) {
+        if (w.length >= 2) fuseVariants.add(w);
+      }
+      for (const fv of fuseVariants) {
+        if (!fv) continue;
+        for (const r of fuse.search(fv, { limit: 25 })) {
+          const fuzzyScore = Math.round((1 - (r.score ?? 0.5)) * 500)
+            + (hasSignals ? scoreCandidate(r.item, parsed) * 5 : 0);
+          const prev = scoreMap.get(r.item.id);
+          if (!prev) {
+            scoreMap.set(r.item.id, { item: r.item, score: fuzzyScore });
+          } else if (fuzzyScore > prev.score) {
+            scoreMap.set(r.item.id, { item: r.item, score: fuzzyScore });
+          }
+        }
+      }
+    }
+
+    return Array.from(scoreMap.values())
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 60)
+      .map((s) => s.item);
   }, [searchQuery, inventory, fuse, brandIndex, cartById, favoriteIds]);
 
-  const filteredProducts = useMemo(
-    () => subTab === 'billing' && category
-      ? searchResults.filter(item => categoryIndex.get(item.id) === category)
-      : searchResults,
-    [categoryIndex, category, searchResults, subTab],
-  );
+  const filteredProducts = searchResults;
 
   const displayedProducts = useMemo(
     () => filteredProducts.slice(0, visibleLimit),
@@ -1102,6 +1158,16 @@ export default function PosTab({
     });
   };
 
+  const resetBillDrafts = () => {
+    setCardDrafts((prev) => {
+      const next: typeof prev = {};
+      for (const [id, d] of Object.entries(prev)) {
+        if (d?.image) next[id] = { image: d.image };
+      }
+      return next;
+    });
+  };
+
   const handleHoldBill = async (nowMs: number) => {
     if (cart.length === 0) return;
     const entry: HeldPosBill = {
@@ -1117,6 +1183,9 @@ export default function PosTab({
     setCart([]);
     setCustomerName('');
     setCustomerPhone('');
+    setQtyTextDrafts({});
+    setQtyErrorIds(new Set());
+    resetBillDrafts();
     closeCheckout();
   };
 
@@ -1138,6 +1207,9 @@ export default function PosTab({
     }
     setHeldBills(updated);
     await localforage.setItem('pos_held_bills', updated);
+    resetBillDrafts();
+    setQtyTextDrafts({});
+    setQtyErrorIds(new Set());
     setCart(held.cart);
     setCustomerName(held.customerName);
     setCustomerPhone(held.customerPhone);
@@ -1176,6 +1248,13 @@ export default function PosTab({
     oldPositions.current.splice(index, 1);
     setRemoved(prev => [...prev, { line, index }]);
     clearQtyDraftAndError(line.id);
+    setCardDrafts((prev) => {
+      if (!prev[line.id]) return prev;
+      const next = { ...prev };
+      if (prev[line.id]?.image) next[line.id] = { image: prev[line.id].image };
+      else delete next[line.id];
+      return next;
+    });
     setCart(prev => prev.filter(c => c.id !== line.id));
   };
 
@@ -1214,6 +1293,7 @@ export default function PosTab({
       setCustomerName('');
       setCustomerPhone('');
       setQtyTextDrafts({});
+      resetBillDrafts();
       closeCheckout();
       refreshTodayStats();
     } catch (err) {
@@ -1498,13 +1578,14 @@ export default function PosTab({
         </div>
 
         {/* Search & Barcode Bar */}
-        <div className="pos-search-wrap">
+        <div ref={searchWrapRef} className="pos-search-wrap">
           <div className="pos-search-box">
             <label className="pos-search-field">
               <span className="pos-search-icon" aria-hidden="true">
                 <IconSearch size={18} />
               </span>
               <input
+                ref={searchInputRef}
                 type="text"
                 inputMode="search"
                 className="pos-search-input"
@@ -1517,8 +1598,11 @@ export default function PosTab({
                       : subTab === 'billing' ? ' ' : 'Search item, brand, SKU or barcode...'
                 }
                 value={searchQuery}
+                onFocus={() => setChaudakhadiOpen(true)}
                 onChange={(e) => {
                   const val = e.target.value;
+                  setSelectedChaudakhadiBase(null);
+                  setChaudakhadiOpen(true);
                   if (val.endsWith(' ')) {
                     setSearchQuery(translateHinglishToMarathi(val.trim()) + ' ');
                   } else {
@@ -1575,6 +1659,54 @@ export default function PosTab({
               </button>
             )}
           </div>
+
+          {chaudakhadiEnabled && chaudakhadiOpen && (subTab === 'billing' || subTab === 'inventory') && (() => {
+            const suggestion = getChaudakhadiForQuery(searchQuery);
+            if (!suggestion) return null;
+            const activeBase =
+              selectedChaudakhadiBase && suggestion.bases.includes(selectedChaudakhadiBase)
+                ? selectedChaudakhadiBase
+                : suggestion.bases[0];
+            const syllables = buildChaudakhadi(activeBase);
+            return (
+              <div className="pos-chaudakhadi-bar" role="region" aria-label="Marathi Chaudakhadi keypad">
+                {suggestion.bases.length > 1 && (
+                  <div className="pos-ckd-bases">
+                    {suggestion.bases.map((b) => (
+                      <button
+                        key={b}
+                        type="button"
+                        className={`pos-ckd-base-btn${b === activeBase ? ' active' : ''}`}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => setSelectedChaudakhadiBase(b)}
+                      >
+                        {b}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div className="pos-ckd-pills">
+                  {syllables.map((syl) => (
+                    <button
+                      key={syl}
+                      type="button"
+                      className="pos-ckd-pill"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        const prefix = searchQuery.slice(0, searchQuery.length - suggestion.replaceLen);
+                        setSearchQuery(prefix + syl);
+                        setSelectedChaudakhadiBase(null);
+                        setVisibleLimit(PAGE_SIZE);
+                        searchInputRef.current?.focus();
+                      }}
+                    >
+                      {syl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
         </div>
 
         {/* Mobile Quick Action Toolbar */}
@@ -1669,40 +1801,7 @@ export default function PosTab({
               </div>
             </div>
 
-            <div className="rgvb-categories" role="group" aria-label="उत्पादन प्रकार">
-              {categories.map((label, id) => (
-                <button
-                  type="button"
-                  key={label}
-                  aria-pressed={category === id}
-                  onClick={(event) => {
-                    setCategory(id);
-                    setVisibleLimit(PAGE_SIZE);
-                    event.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-                  }}
-                >
-                  <span aria-hidden="true" style={id > 0 && id < 10 ? {
-                    backgroundPosition: `${((id - 1) % 3) * 50}% ${Math.floor((id - 1) / 3) * 50}%`,
-                  } : undefined}>
-                    {id === 0 ? (
-                      <svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                        <path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z" />
-                      </svg>
-                    ) : id === 10 ? '•••' : null}
-                  </span>
-                  {label}
-                </button>
-              ))}
-            </div>
-        {displayedProducts.length === 0 && category !== 0 ? (
-          <div className="pos-empty-state">
-            <p>या प्रकारात उत्पादने सापडली नाहीत.</p>
-            <button type="button" className="pos-btn-primary-green"
-              onClick={() => { setCategory(0); setVisibleLimit(PAGE_SIZE); }}>
-              सर्व प्रकार पहा
-            </button>
-          </div>
-        ) : displayedProducts.length === 0 ? (
+        {displayedProducts.length === 0 ? (
           <div className="pos-empty-state">
             <div>
               {searchQuery.trim()
@@ -1970,6 +2069,7 @@ export default function PosTab({
                   setCart([]);
                   setQtyTextDrafts({});
                   setQtyErrorIds(new Set());
+                  resetBillDrafts();
                 }}
               >
                 <IconTrash size={16} />
@@ -2606,6 +2706,32 @@ export default function PosTab({
             <section className="pos-prof-section">
               <h3 className="pos-prof-section-title">Settings &amp; Printing</h3>
               <div className="pos-prof-card">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={chaudakhadiEnabled}
+                  className="pos-prof-row clickable"
+                  onClick={() => {
+                    setChaudakhadiEnabled((prev) => {
+                      const next = !prev;
+                      try { localStorage.setItem('pos_chaudakhadi_enabled', String(next)); } catch { /* ignore */ }
+                      return next;
+                    });
+                  }}
+                >
+                  <div className="pos-prof-row-left">
+                    <span className="pos-prof-row-icon" style={{ fontFamily: "'Noto Sans Devanagari', sans-serif", fontWeight: 800, fontSize: 15 }}>अ</span>
+                    <div className="pos-prof-row-text">
+                      <span className="pos-prof-row-label">Marathi Chaudakhadi Keypad</span>
+                      <span className="pos-prof-row-val">
+                        {chaudakhadiEnabled ? 'Show चौदाखडी bar while searching' : 'Off — standard search bar'}
+                      </span>
+                    </div>
+                  </div>
+                  <span className={`pos-toggle-switch${chaudakhadiEnabled ? ' on' : ''}`} aria-hidden="true">
+                    <span className="pos-toggle-thumb" />
+                  </span>
+                </button>
                 <button
                   type="button"
                   className="pos-prof-row clickable"

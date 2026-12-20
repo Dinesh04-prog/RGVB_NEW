@@ -62,6 +62,7 @@ object EscPosPrinter {
         fun text(s: String) = out.write(s.toByteArray(Charsets.UTF_8))
         fun line(s: String = "") { text(s); nl() }
         fun divider()       = line("-".repeat(LINE_CHARS))
+        fun itemDivider()   { w(ALIGN_CTR); line("-".repeat(LINE_CHARS - 12)); w(ALIGN_LEFT) }
 
         w(INIT)
 
@@ -112,6 +113,7 @@ object EscPosPrinter {
             val qtyStr      = if (unit.isNotEmpty()) "${fmtN(qty)} $unit" else fmtN(qty)
 
             w(renderItemRow(displayName, qtyStr, fmtN(rate), fmtN(amt), 26f, isShortBill))
+            if (i < items.length() - 1) itemDivider()
         }
         divider()
 
