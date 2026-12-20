@@ -426,12 +426,12 @@ object EscPosPrinter {
     }
 
     /** Full-width, faint 1px dotted/dashed separator between items. */
-    private fun renderItemDivider(style: String = "dotted"): ByteArray {
+    private fun renderItemDivider(sepStyle: String = "dotted"): ByteArray {
         val h      = 10
         val bm     = Bitmap.createBitmap(PAPER_W, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bm)
         canvas.drawColor(Color.WHITE)
-        val dash = if (style == "dashed") floatArrayOf(8f, 6f) else floatArrayOf(2f, 6f)
+        val dash = if (sepStyle == "dashed") floatArrayOf(8f, 6f) else floatArrayOf(2f, 6f)
         val paint = Paint().apply {
             color       = Color.BLACK
             strokeWidth = 1f
