@@ -1,10 +1,11 @@
-import { paymentText } from '../lib/payment';
 import { postCreditSale } from '../lib/firebase';
 import { useMemo, useState } from 'react';
 import type { Receipt } from '../lib/db';
 import type { ShopBrand } from '../lib/shopBrand';
+import { DEFAULT_PRINT_STYLE, type PrintStyleConfig } from '../lib/printStyle';
+import PosReceiptPaper from './PosReceiptPaper';
 import { itemNameFields } from '../lib/itemNames';
-import { sameUnit } from '../lib/units';
+import { qrDataUrl, upiPayLink } from '../lib/upiQr';
 import {
   IconArrowLeft,
   IconChevronRight,
@@ -250,6 +251,7 @@ interface PosReceiptsViewProps {
   onShareWhatsApp: (receipt: Receipt) => void;
   onPrintReceipt: (receipt: Receipt) => void;
   onLoadToCart: (receipt: Receipt) => void;
+  printStyle?: PrintStyleConfig;
 }
 
 export function PosReceiptsView({
@@ -259,6 +261,7 @@ export function PosReceiptsView({
   onShareWhatsApp,
   onPrintReceipt,
   onLoadToCart,
+  printStyle = DEFAULT_PRINT_STYLE,
 }: PosReceiptsViewProps) {
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
@@ -305,51 +308,21 @@ export function PosReceiptsView({
           <span className="pos-sku-pill">#{selected.receipt_no}</span>
         </div>
 
-        <div className="pos-thermal-paper">
-          <div style={{ textAlign: 'center', fontWeight: 'bold', fontSize: 15 }}>
-            {brand.name.toUpperCase()}
-          </div>
-          {brand.tagline && (
-            <div style={{ textAlign: 'center', fontSize: 10, color: '#555' }}>
-              {brand.tagline}
-            </div>
-          )}
-          <div style={{ borderTop: '2px solid #000', borderBottom: '1px dashed #aaa', padding: '5px 0', margin: '6px 0', fontSize: 10 }}>
-            {selected.payment && <div>{paymentText(selected.payment)}</div>}
-            <div>Bill No : <b>{selected.receipt_no}</b></div>
-            <div>Date    : {selected.date}</div>
-            {selected.customerName && <div>Customer: {selected.customerName}</div>}
-            {selected.customerPhone && <div>Mobile  : {selected.customerPhone}</div>}
-          </div>
-
-          <table className="pos-thermal-table">
-            <thead>
-              <tr>
-                <th style={{ textAlign: 'left', width: '44%' }}>ITEM</th>
-                <th style={{ textAlign: 'center', width: '14%' }}>QTY</th>
-                <th style={{ textAlign: 'right', width: '20%' }}>RATE</th>
-                <th style={{ textAlign: 'right', width: '22%' }}>AMT</th>
-              </tr>
-            </thead>
-            <tbody>
-              {selected.items.map((item, idx) => (
-                <tr key={`${item.id}-${idx}`}>
-                  <td>{item.name}</td>
-                  <td style={{ textAlign: 'center' }}>
-                    {item.qty}{item.cartUnit && !sameUnit(item.cartUnit, item.unit) ? item.cartUnit : ''}
-                  </td>
-                  <td style={{ textAlign: 'right' }}>{(item.rate * (item.multiplier || 1)).toFixed(2)}</td>
-                  <td style={{ textAlign: 'right' }}>{item.total.toFixed(2)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-
-          <div style={{ borderTop: '2px solid #000', marginTop: 6, paddingTop: 6, display: 'flex', justifyContent: 'space-between', fontWeight: 'bold', fontSize: 13 }}>
-            <span>TOTAL</span>
-            <span>Rs.{selected.total.toFixed(2)}</span>
-          </div>
-        </div>
+        <PosReceiptPaper
+          brand={brand}
+          printStyle={printStyle}
+          data={{
+            receipt_no: selected.receipt_no,
+            date: selected.date,
+            customerName: selected.customerName,
+            customerPhone: selected.customerPhone,
+            items: selected.items,
+            total: selected.total,
+            qrUrl: brand.upiId
+              ? qrDataUrl(upiPayLink(brand.upiId, brand.name, selected.total, `Bill ${selected.receipt_no}`), printStyle.qr.size)
+              : undefined,
+          }}
+        />
 
         {selected.payment?.method === 'Khata' && (
           <button type="button" className="pos-sub-btn outline" onClick={async () => {

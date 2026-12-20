@@ -95,23 +95,23 @@ object BitmapPrinter {
 
             // Wrap name within the fixed name column (18→228px); clear of qty column
             val nameMaxW = NAME_MAX_W
-            normal.textSize  = 22f
+            normal.textSize  = 20f
             normal.textAlign = Paint.Align.LEFT
             val nameLines = wrapText(name, normal, nameMaxW)
-            val lineH = 28f
-            val rowH  = (nameLines.size * lineH + LINE_GAP).coerceAtLeast(32f)
+            val lineH = 26f
+            val rowH  = (nameLines.size * lineH + LINE_GAP).coerceAtLeast(30f)
 
             // Draw name lines (Devanagari rendered via Android font fallback)
             for ((li, ln) in nameLines.withIndex()) {
-                canvas.drawText(ln, MARGIN, y + 22f + li * lineH, normal)
+                canvas.drawText(ln, MARGIN, y + 20f + li * lineH, normal)
             }
 
             // Numbers — each drawn right-aligned at its own fixed column X
             val numPaint = makePaint(bold = false).apply {
-                textSize  = 22f
+                textSize  = 20f
                 textAlign = Paint.Align.RIGHT
             }
-            val numY   = y + 22f   // align to first name line baseline
+            val numY   = y + 20f   // align to first name line baseline
             val qtyStr = if (unit.isNotEmpty()) "${fmtNum(qty)} $unit" else fmtNum(qty)
             canvas.drawText(qtyStr,       COL_QTY,  numY, numPaint)
             canvas.drawText(fmtNum(rate), COL_RATE, numY, numPaint)
@@ -119,7 +119,13 @@ object BitmapPrinter {
 
             y += rowH
             if (i < items.length() - 1) {
-                canvas.drawLine(MARGIN + 40f, y + 4f, PAPER_W - MARGIN - 40f, y + 4f, line)
+                val faintSep = Paint().apply {
+                    color       = Color.BLACK
+                    strokeWidth = 1f
+                    style       = Paint.Style.STROKE
+                    pathEffect  = android.graphics.DashPathEffect(floatArrayOf(2f, 6f), 0f)
+                }
+                canvas.drawLine(MARGIN, y + 4f, PAPER_W - MARGIN, y + 4f, faintSep)
                 y += 10f
             }
         }

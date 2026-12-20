@@ -1797,7 +1797,7 @@
 .pos-view-cart-pill {
   position: fixed;
   bottom: 82px;
-  left: calc(50% + 125px);
+  left: 50%;
   transform: translateX(-50%);
   z-index: 30;
   display: inline-flex;
@@ -1960,7 +1960,7 @@
 .pos-bottom-nav {
   position: fixed;
   bottom: 12px;
-  left: 262px;
+  left: 12px;
   right: 12px;
   z-index: 30;
   background: rgba(255, 255, 255, 0.90);
@@ -2030,7 +2030,7 @@
   top: 0;
   right: 0;
   bottom: 0;
-  left: 250px;
+  left: 0;
   z-index: 1350;
   background: var(--pos-surface);
   display: flex;
@@ -2477,7 +2477,7 @@
 .pos-ck-sticky-footer {
   position: fixed;
   bottom: 14px;
-  left: calc(50% + 125px);
+  left: 50%;
   transform: translateX(-50%);
   width: min(440px, calc(100% - 274px));
   z-index: 1360;
@@ -2913,7 +2913,7 @@
   position: fixed;
   bottom: 0;
   right: 0;
-  left: 250px;
+  left: 0;
   z-index: 1360;
   background: var(--pos-surface-lowest);
   border-top: 1px solid var(--pos-outline-variant);
@@ -3010,7 +3010,7 @@
   top: 0;
   right: 0;
   bottom: 0;
-  left: 250px;
+  left: 0;
   z-index: 1370;
   background: rgba(11, 28, 48, 0.5);
   display: flex;
@@ -3210,7 +3210,7 @@
 /* Mobile adaptation */
 @media (max-width: 992px) {
   .pos-shell {
-    margin: -62px -12px -28px;
+    margin: -12px -12px -28px;
     overflow-x: hidden;
     max-width: 100vw;
   }
@@ -3228,7 +3228,7 @@
   }
 
   .pos-header-top {
-    padding: 7px 10px 7px 56px;
+    padding: 7px 12px;
     min-height: 48px;
     align-items: center;
     flex-wrap: nowrap;
@@ -4319,7 +4319,7 @@
   top: 0;
   right: 0;
   bottom: 0;
-  left: 250px;
+  left: 0;
   z-index: 1355;
   background: #F6F7FB;
   display: flex;
@@ -4719,6 +4719,287 @@
 
 .pos-toggle-switch.on .pos-toggle-thumb {
   transform: translateX(20px);
+}
+
+/* Cloud Backup & Restore in PosReportsView */
+.pos-rep-cloud-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--pos-on-surface-variant);
+}
+
+.pos-rep-cloud-status {
+  padding: 7px 10px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.pos-rep-cloud-status.ok {
+  background: #DCFCE7;
+  color: #15803D;
+}
+
+.pos-rep-cloud-status.pending {
+  background: #FEF3C7;
+  color: #92400E;
+}
+
+.pos-rep-cloud-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pos-rep-cloud-actions > * {
+  flex: 1 1 140px;
+  justify-content: center;
+}
+
+.pos-rep-cloud-msg {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--pos-primary);
+}
+
+/* ── Receipt Print Style Customizer ──────────────────────────────────────── */
+.pos-pstyle-body {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 28px;
+}
+
+.pos-pstyle-chips {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.pos-pstyle-chip {
+  flex-shrink: 0;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 9999px;
+  border: 1px solid #CBD5E1;
+  background: #FFFFFF;
+  color: #334155;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.pos-pstyle-chip.active {
+  background: var(--pos-primary);
+  border-color: var(--pos-primary);
+  color: #FFFFFF;
+}
+
+.pos-pstyle-chip.muted {
+  opacity: 0.6;
+}
+
+.pos-pstyle-preview-box {
+  background: #EEF2F9;
+  border-radius: 14px;
+  padding: 10px;
+  border: 1px solid #DCE4F2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.pos-pstyle-hint {
+  font-size: 11px;
+  font-weight: 600;
+  color: #475569;
+}
+
+.pos-pstyle-paper {
+  width: 100%;
+  max-width: 300px;
+}
+
+.pos-pstyle-el {
+  cursor: pointer;
+  border-radius: 6px;
+  padding: 2px 4px;
+  border: 1.5px dashed transparent;
+  transition: border-color 120ms ease, background 120ms ease, opacity 120ms ease;
+}
+
+.pos-pstyle-el.selected {
+  border-color: #1D4ED8;
+  background: rgba(29, 78, 216, 0.07);
+}
+
+.pos-pstyle-el.hidden-el {
+  opacity: 0.32;
+  text-decoration: line-through;
+}
+
+.pos-pstyle-placeholder {
+  font-size: 10px;
+  font-weight: 700;
+  color: #64748B;
+}
+
+.pos-pstyle-controls {
+  background: #FFFFFF;
+  border-radius: 16px;
+  border: 1px solid var(--pos-border-soft);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pos-pstyle-ctrl-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  color: #0F172A;
+}
+
+.pos-pstyle-vis-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 9999px;
+  border: 1px solid #FCA5A5;
+  background: #FEF2F2;
+  color: #B91C1C;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.pos-pstyle-vis-btn.on {
+  border-color: #86EFAC;
+  background: #F0FDF4;
+  color: #15803D;
+}
+
+.pos-pstyle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pos-pstyle-lbl {
+  font-size: 12px;
+  font-weight: 700;
+  color: #475569;
+  flex-shrink: 0;
+}
+
+.pos-pstyle-seg {
+  display: inline-flex;
+  background: #F1F5F9;
+  border-radius: 10px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.pos-pstyle-seg button {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: #475569;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.pos-pstyle-seg button.active {
+  background: #FFFFFF;
+  color: var(--pos-primary);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1);
+}
+
+.pos-pstyle-add-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pos-pstyle-add-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 9999px;
+  border: 1px solid #BFDBFE;
+  background: #EFF6FF;
+  color: var(--pos-primary);
+  font-size: 11.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.pos-pstyle-del-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 9999px;
+  border: 1px solid #FECACA;
+  background: #FEF2F2;
+  color: #DC2626;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.pos-pstyle-text-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pos-pstyle-slider {
+  width: 100%;
+  accent-color: var(--pos-primary);
+}
+
+.pos-pstyle-col-guide {
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: 16px;
+  transform: translateX(-50%);
+  cursor: ew-resize;
+  touch-action: none;
+  z-index: 6;
+  display: flex;
+  justify-content: center;
+}
+
+.pos-pstyle-col-guide::before {
+  content: '';
+  width: 0;
+  height: 100%;
+  border-left: 2px dotted #1D4ED8;
+}
+
+.pos-pstyle-col-knob {
+  position: absolute;
+  top: -2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  background: #1D4ED8;
+  border: 2px solid #FFFFFF;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.3);
 }
 
 .pos-prof-signout {
@@ -5642,7 +5923,7 @@
     min-height: 0;
     overflow-y: auto;
     overflow-anchor: none;
-    padding-bottom: 16px;
+    padding-bottom: calc(148px + env(safe-area-inset-bottom, 0px));
     scroll-padding-top: 80px;
   }
   .pos-shell[data-catalog] .pos-main > * { flex-shrink: 0; }
@@ -5653,20 +5934,25 @@
     background: white;
   }
   .pos-shell[data-catalog] .pos-bottom-nav {
-    flex: none;
-    position: relative;
-    inset: auto;
-    border-radius: 0;
-    background: white;
-    padding-bottom: calc(6px + env(safe-area-inset-bottom, 0px));
-    box-shadow: 0 -2px 10px #0f256e0d;
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: max(12px, env(safe-area-inset-bottom, 12px));
+    border-radius: 9999px;
+    background: rgba(255, 255, 255, 0.94);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    padding: 6px 8px;
+    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(15, 23, 42, 0.06);
   }
   .pos-shell[data-catalog] .pos-view-cart-pill {
-    position: relative;
-    inset: auto;
-    align-self: center;
-    transform: none;
-    margin: 4px auto;
+    position: fixed;
+    left: 50%;
+    bottom: calc(82px + env(safe-area-inset-bottom, 0px));
+    transform: translateX(-50%);
+    border-radius: 9999px;
+    max-width: calc(100vw - 24px);
+    margin: 0;
     animation: none;
   }
   .pos-shell[data-catalog] .pos-brand-sub { font-size: 13px; }
@@ -5682,7 +5968,7 @@
     visibility: hidden;
   }
   .pos-shell[data-compact] .pos-header:not(:focus-within) .pos-search-wrap {
-    padding: 7px 10px 7px 56px;
+    padding: 7px 12px;
   }
 }
 @media screen and (max-width: 992px) and (prefers-reduced-motion: no-preference) {

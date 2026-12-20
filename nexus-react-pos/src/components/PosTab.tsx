@@ -1,6 +1,6 @@
 import PaymentMotion from './PaymentMotion';
 import PaymentPanel from './PaymentPanel';
-import { paymentText, money, type Payment } from '../lib/payment';
+import type { Payment } from '../lib/payment';
 import { postCreditSale } from '../lib/firebase';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Fuse from 'fuse.js';
@@ -33,7 +33,14 @@ import {
 import { itemNameFields } from '../lib/itemNames';
 import { imageFileToThumbnail } from '../lib/itemImage';
 import { qrDataUrl, upiPayLink } from '../lib/upiQr';
+import PosPrintStyleModal from './PosPrintStyleModal';
+import PosReceiptPaper from './PosReceiptPaper';
 import PosReportsView from './PosReportsView';
+import {
+  loadPrintStyle,
+  savePrintStyle,
+  type PrintStyleConfig,
+} from '../lib/printStyle';
 import { PosCustomersView, PosInventoryView, PosReceiptsView } from './PosSubViews';
 import {
   IconArrowLeft,
@@ -135,6 +142,13 @@ interface PosTabProps {
   onConnectBt: () => void;
   onDisconnectBt: () => void;
   onBackupData: () => void;
+  onRestoreData?: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  isFirebaseReady?: boolean;
+  cloudBills?: { total: number; backedUp: number } | null;
+  cloudBusy?: boolean;
+  cloudMsg?: string;
+  onBackupCloud?: () => Promise<void>;
+  onRestoreCloud?: () => Promise<void>;
   onLogout: () => void;
   lastReceipt: Receipt | null;
   btConnected: boolean;
@@ -401,6 +415,13 @@ export default function PosTab({
   onConnectBt,
   onDisconnectBt,
   onBackupData,
+  onRestoreData,
+  isFirebaseReady,
+  cloudBills,
+  cloudBusy,
+  cloudMsg,
+  onBackupCloud,
+  onRestoreCloud,
   onLogout,
   lastReceipt,
   btConnected,
@@ -459,6 +480,8 @@ export default function PosTab({
   };
   const [profileOpen, setProfileOpen] = useState(false);
   const [reportsOpen, setReportsOpen] = useState(false);
+  const [printStyleOpen, setPrintStyleOpen] = useState(false);
+  const [printStyle, setPrintStyle] = useState<PrintStyleConfig>(() => loadPrintStyle());
   const [customerModalOpen, setCustomerModalOpen] = useState(false);
   const [heldModalOpen, setHeldModalOpen] = useState(false);
   const [heldModalNow, setHeldModalNow] = useState(0);
@@ -1928,6 +1951,7 @@ export default function PosTab({
             sales={allSales}
             searchQuery={searchQuery}
             brand={brand}
+            printStyle={printStyle}
             onShareWhatsApp={onShareWhatsApp}
             onPrintReceipt={onPrintBt}
             onLoadToCart={(receipt) => {
@@ -2735,6 +2759,20 @@ export default function PosTab({
                 <button
                   type="button"
                   className="pos-prof-row clickable"
+                  onClick={() => setPrintStyleOpen(true)}
+                >
+                  <div className="pos-prof-row-left">
+                    <span className="pos-prof-row-icon"><IconReceipt size={16} /></span>
+                    <div className="pos-prof-row-text">
+                      <span className="pos-prof-row-label">Receipt Print Style &amp; Layout</span>
+                      <span className="pos-prof-row-val">Customize alignment, font, size &amp; elements</span>
+                    </div>
+                  </div>
+                  <IconChevronRight size={15} className="pos-prof-chevron" />
+                </button>
+                <button
+                  type="button"
+                  className="pos-prof-row clickable"
                   onClick={() => setMobileFrame((v) => !v)}
                 >
                   <div className="pos-prof-row-left">
@@ -2786,6 +2824,36 @@ export default function PosTab({
           inventory={inventory}
           onClose={() => setReportsOpen(false)}
           onBackupData={onBackupData}
+          onRestoreData={onRestoreData}
+          isFirebaseReady={isFirebaseReady}
+          cloudBills={cloudBills}
+          cloudBusy={cloudBusy}
+          cloudMsg={cloudMsg}
+          onBackupCloud={onBackupCloud}
+          onRestoreCloud={
+            onRestoreCloud
+              ? async () => {
+                  await onRestoreCloud();
+                  refreshTodayStats();
+                }
+              : undefined
+          }
+        />
+      )}
+
+      {/* Receipt Print Style Customizer */}
+      {printStyleOpen && (
+        <PosPrintStyleModal
+          brand={brand}
+          initialStyle={printStyle}
+          onClose={() => setPrintStyleOpen(false)}
+          onSave={(next) => {
+            savePrintStyle(next);
+            setPrintStyle(next);
+            setPrintStyleOpen(false);
+            setProfileSavedMsg('✓ Print style saved');
+            setTimeout(() => setProfileSavedMsg(''), 2400);
+          }}
         />
       )}
 
@@ -2956,77 +3024,25 @@ export default function PosTab({
               {freshReceipt && receiptPreview.payment && (
                 <PaymentMotion payment={receiptPreview.payment} creditConfirmed={Number.isFinite(ledger)} />
               )}
-              <div className="pos-thermal-paper">
-                <div style={{ fontWeight: 'bold', fontSize: 15, textAlign: 'center', letterSpacing: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 5 }}>
-                  {brand.logo && <img src={brand.logo} alt="" style={{ height: 22, width: 'auto' }} />}
-                  {brand.name.toUpperCase()}
+              <PosReceiptPaper
+                brand={brand}
+                printStyle={printStyle}
+                data={{
+                  receipt_no: receiptPreview.receipt_no,
+                  date: receiptPreview.date,
+                  customerName: receiptPreview.customerName,
+                  customerPhone: receiptPreview.customerPhone,
+                  items: receiptPreview.items,
+                  total: receiptPreview.total,
+                  qrUrl: receiptQrUrl,
+                }}
+              />
+              {receiptPreview.payment?.method === 'Khata' && ledger === 'failed' && (
+                <div className="pay-receipt due" role="alert">
+                  Bill saved. Khata update unconfirmed. Do not bill again.
+                  <button type="button" onClick={() => void syncCredit(receiptPreview)}>Retry ledger update</button>
                 </div>
-                {(brand.tagline || brand.address || brand.phone) && (
-                  <div style={{ fontSize: 9, textAlign: 'center', color: '#555', marginBottom: 6 }}>
-                    {[brand.tagline, brand.address, brand.phone && `Ph: ${brand.phone}`].filter(Boolean).join(' · ')}
-                  </div>
-                )}
-
-                <div style={{ borderTop: '2px solid #000', borderBottom: '1px dashed #aaa', padding: '5px 0', margin: '0 0 6px 0', fontSize: 10 }}>
-                  <div>Bill No : <b>{receiptPreview.receipt_no}</b></div>
-                  <div>Date    : {receiptPreview.date}</div>
-                  {receiptPreview.customerName && <div>Customer: {receiptPreview.customerName}</div>}
-                  {receiptPreview.customerPhone && <div>Mobile  : {receiptPreview.customerPhone}</div>}
-                </div>
-
-                <table className="pos-thermal-table">
-                  <thead>
-                    <tr>
-                      <th style={{ textAlign: 'left', width: '44%' }}>ITEM</th>
-                      <th style={{ textAlign: 'center', width: '14%' }}>QTY</th>
-                      <th style={{ textAlign: 'right', width: '20%' }}>RATE</th>
-                      <th style={{ textAlign: 'right', width: '22%' }}>AMT</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {receiptPreview.items.map((item, idx) => (
-                      <tr key={`${item.id}-${idx}`}>
-                        <td style={{ wordBreak: 'break-word' }}>{item.name}</td>
-                        <td style={{ textAlign: 'center' }}>
-                          {item.qty}{item.cartUnit && !sameUnit(item.cartUnit, item.unit) ? item.cartUnit : ''}
-                        </td>
-                        <td style={{ textAlign: 'right' }}>{(item.rate * (item.multiplier || 1)).toFixed(2)}</td>
-                        <td style={{ textAlign: 'right' }}>{item.total.toFixed(2)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-
-                <div style={{ textAlign: 'right', fontSize: 8, color: '#666', marginTop: 2 }}>
-                  {receiptPreview.items.length} item{receiptPreview.items.length !== 1 ? 's' : ''}
-                </div>
-
-                <div style={{ borderTop: '2px solid #000', marginTop: 5, paddingTop: 5, display: 'flex', justifyContent: 'space-between', fontWeight: 'bold', fontSize: 13 }}>
-                  <span>TOTAL</span>
-                  <span>Rs.{receiptPreview.total.toFixed(2)}</span>
-                </div>
-
-                {receiptPreview.payment && <div className={'pay-receipt' + (receiptPreview.payment.credit ? ' due' : '')}>
-                  {paymentText(receiptPreview.payment)}
-                  {receiptPreview.payment.method === 'Khata' && (typeof ledger === 'number'
-                    ? <div>Outstanding balance {money(ledger)} · Payment due</div>
-                    : ledger === 'pending' ? <div>Updating Khata…</div>
-                    : <div role="alert">Bill saved. Khata update unconfirmed. Do not bill again.
-                      <button type="button" onClick={() => void syncCredit(receiptPreview)}>Retry ledger update</button>
-                    </div>)}
-                </div>}
-                {receiptQrUrl && (
-                  <div style={{ textAlign: 'center', marginTop: 8 }}>
-                    <img src={receiptQrUrl} alt="UPI QR" style={{ width: 124, height: 124, imageRendering: 'pixelated' }} />
-                    <div style={{ fontSize: 10, fontWeight: 'bold' }}>Scan to pay Rs.{receiptPreview.total.toFixed(2)}</div>
-                    <div style={{ fontSize: 9, color: '#555' }}>UPI: {brand.upiId}</div>
-                  </div>
-                )}
-
-                <div style={{ textAlign: 'center', marginTop: 8, fontSize: 8, color: '#888' }}>
-                  *** {brand.footer} ***
-                </div>
-              </div>
+              )}
             </div>
 
             <div className="pos-receipt-compact-bar">

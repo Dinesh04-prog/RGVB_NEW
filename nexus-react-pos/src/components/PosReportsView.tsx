@@ -1,6 +1,7 @@
+import type { ChangeEvent } from 'react';
 import { useMemo, useState } from 'react';
 import type { CartItem, Receipt } from '../lib/db';
-import { IconArrowLeft, IconDownload, IconTrendingUp } from './PosIcons';
+import { IconArrowLeft, IconDownload, IconTrendingUp, IconUpload } from './PosIcons';
 
 interface InventoryCostLookup {
   id: string;
@@ -12,6 +13,13 @@ interface PosReportsViewProps {
   inventory: InventoryCostLookup[];
   onClose: () => void;
   onBackupData: () => void;
+  onRestoreData?: (e: ChangeEvent<HTMLInputElement>) => void;
+  isFirebaseReady?: boolean;
+  cloudBills?: { total: number; backedUp: number } | null;
+  cloudBusy?: boolean;
+  cloudMsg?: string;
+  onBackupCloud?: () => Promise<void>;
+  onRestoreCloud?: () => Promise<void>;
 }
 
 type RangeKey = 'today' | 'week' | 'month' | 'all';
@@ -27,6 +35,13 @@ export default function PosReportsView({
   inventory,
   onClose,
   onBackupData,
+  onRestoreData,
+  isFirebaseReady,
+  cloudBills,
+  cloudBusy,
+  cloudMsg,
+  onBackupCloud,
+  onRestoreCloud,
 }: PosReportsViewProps) {
   const [range, setRange] = useState<RangeKey>('week');
 
@@ -368,6 +383,80 @@ export default function PosReportsView({
               })}
             </div>
           )}
+        </section>
+
+        {/* Bills in the Cloud */}
+        {isFirebaseReady && onBackupCloud && onRestoreCloud && (
+          <section className="pos-rep-card">
+            <div className="pos-rep-card-head">
+              <h3 className="pos-rep-card-title">Bills in the Cloud</h3>
+            </div>
+            <p className="pos-rep-cloud-desc">
+              Every bill is copied to the cloud automatically. On a new or reset phone, restore them here.
+            </p>
+            {cloudBills && (
+              <div
+                className={`pos-rep-cloud-status${cloudBills.backedUp === cloudBills.total ? ' ok' : ' pending'}`}
+              >
+                {cloudBills.backedUp === cloudBills.total
+                  ? `All ${cloudBills.total} bills on this phone are in the cloud`
+                  : `${cloudBills.backedUp} of ${cloudBills.total} bills in the cloud`}
+              </div>
+            )}
+            <div className="pos-rep-cloud-actions">
+              <button
+                type="button"
+                className="pos-sub-btn primary"
+                disabled={cloudBusy}
+                onClick={() => void onBackupCloud()}
+              >
+                <IconUpload size={14} />
+                <span>Back up now</span>
+              </button>
+              <button
+                type="button"
+                className="pos-sub-btn outline"
+                disabled={cloudBusy}
+                onClick={() => void onRestoreCloud()}
+              >
+                <IconDownload size={14} />
+                <span>Restore bills from cloud</span>
+              </button>
+            </div>
+            {cloudMsg && <div className="pos-rep-cloud-msg">{cloudMsg}</div>}
+          </section>
+        )}
+
+        {/* System Backup & Restore */}
+        <section className="pos-rep-card">
+          <div className="pos-rep-card-head">
+            <h3 className="pos-rep-card-title">System Backup &amp; Restore</h3>
+          </div>
+          <p className="pos-rep-cloud-desc">
+            Save a restorable JSON copy of your inventory, product photos, sales, and bill counter.
+          </p>
+          <div className="pos-rep-cloud-actions">
+            <button
+              type="button"
+              className="pos-sub-btn primary"
+              onClick={onBackupData}
+            >
+              <IconDownload size={14} />
+              <span>Download Backup</span>
+            </button>
+            {onRestoreData && (
+              <label className="pos-sub-btn outline" style={{ cursor: 'pointer' }}>
+                <IconUpload size={14} />
+                <span>Restore Data</span>
+                <input
+                  type="file"
+                  accept=".json"
+                  style={{ display: 'none' }}
+                  onChange={onRestoreData}
+                />
+              </label>
+            )}
+          </div>
         </section>
       </div>
     </div>
