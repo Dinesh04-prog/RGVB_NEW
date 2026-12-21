@@ -68,18 +68,20 @@ export default function App() {
     backupSalesToCloud().then(refreshCloudBills);
   }, []);
 
-  // Dismiss mobile soft keyboard whenever the user scrolls, swipes, or taps outside the active input
+  // Dismiss mobile soft keyboard when the user intentionally swipes/scrolls or taps outside the active input.
+  // Do NOT listen to raw `scroll` events: when an input in the lower half of the screen is tapped,
+  // Android WebView auto-scrolls the page to keep it above the keyboard, which would immediately blur it.
   useEffect(() => {
     const isEditable = (el: Element | null): el is HTMLElement =>
-      !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT');
+      !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || (el as HTMLElement).isContentEditable);
 
     let touchStartY = 0;
+    let lastFocusAt = 0;
 
-    const onScroll = (e: Event) => {
-      const active = document.activeElement;
-      if (!isEditable(active)) return;
-      if (e.target instanceof Node && active.contains(e.target)) return;
-      active.blur();
+    const onFocusIn = (e: FocusEvent) => {
+      if (isEditable(e.target as Element | null)) {
+        lastFocusAt = Date.now();
+      }
     };
 
     const onTouchStart = (e: TouchEvent) => {
@@ -89,8 +91,17 @@ export default function App() {
     const onTouchMove = (e: TouchEvent) => {
       const active = document.activeElement;
       if (!isEditable(active)) return;
+      if (Date.now() - lastFocusAt < 500) return;
       const dy = Math.abs((e.touches[0]?.clientY ?? touchStartY) - touchStartY);
-      if (dy < 10) return;
+      if (dy < 16) return;
+      if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable], .pos-chaudakhadi-bar')) return;
+      active.blur();
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      const active = document.activeElement;
+      if (!isEditable(active)) return;
+      if (Date.now() - lastFocusAt < 500) return;
       if (e.target instanceof Element && e.target.closest('.pos-chaudakhadi-bar')) return;
       active.blur();
     };
@@ -101,19 +112,21 @@ export default function App() {
       const target = e.target;
       if (!(target instanceof Element)) return;
       if (active === target || active.contains(target)) return;
-      // Keep focus if tapping another input or the Chaudakhadi search keypad
-      if (target.closest('input, textarea, select, .pos-chaudakhadi-bar')) return;
+      // Keep focus if tapping another input, its label, or the Chaudakhadi search keypad
+      if (target.closest('input, textarea, select, label, [contenteditable], .pos-chaudakhadi-bar')) return;
       active.blur();
     };
 
-    window.addEventListener('scroll', onScroll, { passive: true, capture: true });
+    document.addEventListener('focusin', onFocusIn, true);
     document.addEventListener('touchstart', onTouchStart, { passive: true, capture: true });
     document.addEventListener('touchmove', onTouchMove, { passive: true, capture: true });
+    window.addEventListener('wheel', onWheel, { passive: true, capture: true });
     document.addEventListener('pointerdown', onPointerDown, true);
     return () => {
-      window.removeEventListener('scroll', onScroll, true);
+      document.removeEventListener('focusin', onFocusIn, true);
       document.removeEventListener('touchstart', onTouchStart, true);
       document.removeEventListener('touchmove', onTouchMove, true);
+      window.removeEventListener('wheel', onWheel, true);
       document.removeEventListener('pointerdown', onPointerDown, true);
     };
   }, []);
@@ -1929,24 +1942,24 @@ export default function App() {
     // bitmap rendering. This keeps prints fast and readable while allowing
     // Devanagari glyphs to be rendered exactly where requested.
 
-      // Pre-render shop logo for BLE receipt header
-      let logoRaster: Uint8Array | undefined;
-      try {
-        if (!ps.logo.show || !brand.logo) throw new Error('no logo');
-        const logoImg = new Image();
-        logoImg.src = brand.logo;
-        await new Promise<void>((resolve) => { logoImg.onload = () => resolve(); logoImg.onerror = () => resolve(); });
-        if (logoImg.naturalWidth > 0) {
-          const logoH = Math.round(ps.logo.size * 1.15);
-          const logoW = Math.min(240, Math.round(logoImg.naturalWidth * logoH / logoImg.naturalHeight));
-          const logoCanvas = document.createElement('canvas');
-          logoCanvas.width = logoW; logoCanvas.height = logoH;
-          const lctx = logoCanvas.getContext('2d')!;
-          lctx.fillStyle = '#ffffff'; lctx.fillRect(0, 0, logoW, logoH);
-          lctx.drawImage(logoImg, 0, 0, logoW, logoH);
-          logoRaster = canvasToEscPosRaster(logoCanvas);
-        }
-      } catch (_) { }
+    // Pre-render shop logo for BLE receipt header
+    let logoRaster: Uint8Array | undefined;
+    try {
+      if (!ps.logo.show || !brand.logo) throw new Error('no logo');
+      const logoImg = new Image();
+      logoImg.src = brand.logo;
+      await new Promise<void>((resolve) => { logoImg.onload = () => resolve(); logoImg.onerror = () => resolve(); });
+      if (logoImg.naturalWidth > 0) {
+        const logoH = Math.round(ps.logo.size * 1.15);
+        const logoW = Math.min(240, Math.round(logoImg.naturalWidth * logoH / logoImg.naturalHeight));
+        const logoCanvas = document.createElement('canvas');
+        logoCanvas.width = logoW; logoCanvas.height = logoH;
+        const lctx = logoCanvas.getContext('2d')!;
+        lctx.fillStyle = '#ffffff'; lctx.fillRect(0, 0, logoW, logoH);
+        lctx.drawImage(logoImg, 0, 0, logoW, logoH);
+        logoRaster = canvasToEscPosRaster(logoCanvas);
+      }
+    } catch (_) { }
 
     // One centred line of text drawn as an image (shop name / tagline / footer in Marathi)
     const textRaster = (text: string, px: number, bold: boolean): Uint8Array => {
@@ -1961,17 +1974,17 @@ export default function App() {
       return canvasToEscPosRaster(c);
     };
 
-      // UPI QR centred on the 576-dot paper
-      let qrRaster: Uint8Array | undefined;
-      if (ps.qr.show && brand.upiId) {
-        const qr = qrCanvas(upiLinkFor(receipt), ps.qr.size);
-        const paper = document.createElement('canvas');
-        paper.width = 576; paper.height = qr.height;
-        const pctx = paper.getContext('2d')!;
-        pctx.fillStyle = '#fff'; pctx.fillRect(0, 0, paper.width, paper.height);
-        pctx.drawImage(qr, Math.round((576 - qr.width) / 2), 0);
-        qrRaster = canvasToEscPosRaster(paper);
-      }
+    // UPI QR centred on the 576-dot paper
+    let qrRaster: Uint8Array | undefined;
+    if (ps.qr.show && brand.upiId) {
+      const qr = qrCanvas(upiLinkFor(receipt), ps.qr.size);
+      const paper = document.createElement('canvas');
+      paper.width = 576; paper.height = qr.height;
+      const pctx = paper.getContext('2d')!;
+      pctx.fillStyle = '#fff'; pctx.fillRect(0, 0, paper.width, paper.height);
+      pctx.drawImage(qr, Math.round((576 - qr.width) / 2), 0);
+      qrRaster = canvasToEscPosRaster(paper);
+    }
 
     // Auto-detect Devanagari text for raster printing, or allow explicit markers.
     const containsDevanagari = (s?: string) => {
