@@ -609,41 +609,16 @@ export default function PosTab({
     }).catch(() => {});
   }, []);
 
-  // Dismiss Chaudakhadi keypad & soft keyboard on intentional swipe/wheel or outside tap (not browser auto-scroll)
+  // Dismiss Chaudakhadi keypad on outside click
   useEffect(() => {
     if (!chaudakhadiOpen) return;
-    let touchStartY = 0;
-    const openedAt = Date.now();
-    const dismiss = (target: EventTarget | null) => {
-      if (target instanceof Node && searchWrapRef.current?.contains(target)) return;
+    const onClickOutside = (e: MouseEvent) => {
+      if (e.target instanceof Node && searchWrapRef.current?.contains(e.target)) return;
       setChaudakhadiOpen(false);
-      if (document.activeElement === searchInputRef.current) {
-        searchInputRef.current?.blur();
-      }
     };
-    const onPointerDown = (e: Event) => dismiss(e.target);
-    const onTouchStart = (e: TouchEvent) => {
-      touchStartY = e.touches[0]?.clientY ?? 0;
-    };
-    const onTouchMove = (e: TouchEvent) => {
-      if (Date.now() - openedAt < 500) return;
-      const dy = Math.abs((e.touches[0]?.clientY ?? touchStartY) - touchStartY);
-      if (dy < 16) return;
-      dismiss(e.target);
-    };
-    const onWheel = (e: WheelEvent) => {
-      if (Date.now() - openedAt < 500) return;
-      dismiss(e.target);
-    };
-    document.addEventListener('pointerdown', onPointerDown, true);
-    document.addEventListener('touchstart', onTouchStart, { passive: true, capture: true });
-    document.addEventListener('touchmove', onTouchMove, { passive: true, capture: true });
-    window.addEventListener('wheel', onWheel, { passive: true, capture: true });
+    document.addEventListener('click', onClickOutside, true);
     return () => {
-      document.removeEventListener('pointerdown', onPointerDown, true);
-      document.removeEventListener('touchstart', onTouchStart, true);
-      document.removeEventListener('touchmove', onTouchMove, true);
-      window.removeEventListener('wheel', onWheel, true);
+      document.removeEventListener('click', onClickOutside, true);
     };
   }, [chaudakhadiOpen]);
 

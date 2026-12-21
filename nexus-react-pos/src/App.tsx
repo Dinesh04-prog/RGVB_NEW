@@ -68,68 +68,6 @@ export default function App() {
     backupSalesToCloud().then(refreshCloudBills);
   }, []);
 
-  // Dismiss mobile soft keyboard when the user intentionally swipes/scrolls or taps outside the active input.
-  // Do NOT listen to raw `scroll` events: when an input in the lower half of the screen is tapped,
-  // Android WebView auto-scrolls the page to keep it above the keyboard, which would immediately blur it.
-  useEffect(() => {
-    const isEditable = (el: Element | null): el is HTMLElement =>
-      !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || (el as HTMLElement).isContentEditable);
-
-    let touchStartY = 0;
-    let lastFocusAt = 0;
-
-    const onFocusIn = (e: FocusEvent) => {
-      if (isEditable(e.target as Element | null)) {
-        lastFocusAt = Date.now();
-      }
-    };
-
-    const onTouchStart = (e: TouchEvent) => {
-      touchStartY = e.touches[0]?.clientY ?? 0;
-    };
-
-    const onTouchMove = (e: TouchEvent) => {
-      const active = document.activeElement;
-      if (!isEditable(active)) return;
-      if (Date.now() - lastFocusAt < 500) return;
-      const dy = Math.abs((e.touches[0]?.clientY ?? touchStartY) - touchStartY);
-      if (dy < 16) return;
-      if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable], .pos-chaudakhadi-bar')) return;
-      active.blur();
-    };
-
-    const onWheel = (e: WheelEvent) => {
-      const active = document.activeElement;
-      if (!isEditable(active)) return;
-      if (Date.now() - lastFocusAt < 500) return;
-      if (e.target instanceof Element && e.target.closest('.pos-chaudakhadi-bar')) return;
-      active.blur();
-    };
-
-    const onPointerDown = (e: Event) => {
-      const active = document.activeElement;
-      if (!isEditable(active)) return;
-      const target = e.target;
-      if (!(target instanceof Element)) return;
-      if (active === target || active.contains(target)) return;
-      // Keep focus if tapping another input, its label, or the Chaudakhadi search keypad
-      if (target.closest('input, textarea, select, label, [contenteditable], .pos-chaudakhadi-bar')) return;
-      active.blur();
-    };
-
-    document.addEventListener('focusin', onFocusIn, true);
-    document.addEventListener('touchstart', onTouchStart, { passive: true, capture: true });
-    document.addEventListener('touchmove', onTouchMove, { passive: true, capture: true });
-    window.addEventListener('wheel', onWheel, { passive: true, capture: true });
-    document.addEventListener('pointerdown', onPointerDown, true);
-    return () => {
-      document.removeEventListener('focusin', onFocusIn, true);
-      document.removeEventListener('touchstart', onTouchStart, true);
-      document.removeEventListener('touchmove', onTouchMove, true);
-      window.removeEventListener('wheel', onWheel, true);
-      document.removeEventListener('pointerdown', onPointerDown, true);
-    };
-  }, []);
   const [activeTab, setActiveTab] = useState("pos");
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
   const [fuse, setFuse] = useState<Fuse<InventoryItem> | null>(null);
