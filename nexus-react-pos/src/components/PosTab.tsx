@@ -821,6 +821,45 @@ export default function PosTab({
     [filteredProducts, visibleLimit],
   );
 
+  // Deduplicated customers from saved bills (for autocomplete when entering customer name)
+  const knownCustomers = useMemo(() => {
+    const byKey = new Map<string, { name: string; phone: string; bills: number; total: number }>();
+    for (const sale of allSales) {
+      const name = (sale.customerName || '').trim();
+      const phone = (sale.customerPhone || '').trim();
+      if (!name && !phone) continue;
+      const key = phone ? `p:${phone}` : `n:${name.toLowerCase()}`;
+      const cur = byKey.get(key);
+      if (cur) {
+        cur.bills += 1;
+        cur.total += Number(sale.total) || 0;
+        if (!cur.name && name) cur.name = name;
+        if (!cur.phone && phone) cur.phone = phone;
+      } else {
+        byKey.set(key, { name, phone, bills: 1, total: Number(sale.total) || 0 });
+      }
+    }
+    return Array.from(byKey.values()).filter((c) => c.name.length > 0);
+  }, [allSales]);
+
+  const matchingCustomers = useMemo(() => {
+    const q = customerName.trim().toLowerCase();
+    if (!q) return [];
+    const exactMatch = knownCustomers.some(
+      (c) => c.name.toLowerCase() === q && (!c.phone || c.phone === customerPhone.trim())
+    );
+    if (exactMatch) return [];
+    return knownCustomers
+      .filter((c) => c.name.toLowerCase().includes(q) || (c.phone && c.phone.includes(q)))
+      .sort((a, b) => {
+        const aStarts = a.name.toLowerCase().startsWith(q) ? 0 : 1;
+        const bStarts = b.name.toLowerCase().startsWith(q) ? 0 : 1;
+        if (aStarts !== bStarts) return aStarts - bStarts;
+        return b.bills - a.bills;
+      })
+      .slice(0, 6);
+  }, [knownCustomers, customerName, customerPhone]);
+
   // Frequency count across all saved receipts (how many bills each item appears in)
   const itemFrequencyMap = useMemo(() => {
     const freq = new Map<string, number>();
@@ -2882,8 +2921,62 @@ export default function PosTab({
                   placeholder="Enter customer name"
                   value={customerName}
                   onChange={(e) => setCustomerName(e.target.value)}
+                  autoFocus
                 />
               </label>
+
+              {matchingCustomers.length > 0 && (
+                <div
+                  style={{
+                    border: '1px solid #DBEAFE',
+                    borderRadius: 10,
+                    background: '#F8FAFF',
+                    maxHeight: 170,
+                    overflowY: 'auto',
+                    marginTop: -6,
+                    marginBottom: 10,
+                  }}
+                >
+                  <div style={{ fontSize: 10, fontWeight: 700, color: '#1D4ED8', padding: '5px 10px 3px', textTransform: 'uppercase', letterSpacing: 0.4 }}>
+                    Existing Customers (tap to select)
+                  </div>
+                  {matchingCustomers.map((c, idx) => (
+                    <button
+                      key={`${c.name}-${c.phone}-${idx}`}
+                      type="button"
+                      onClick={() => {
+                        setCustomerName(c.name);
+                        if (c.phone) setCustomerPhone(c.phone);
+                      }}
+                      style={{
+                        width: '100%',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        padding: '8px 10px',
+                        border: 'none',
+                        borderTop: '1px solid #EFF6FF',
+                        background: 'transparent',
+                        textAlign: 'left',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 700, fontSize: 13, color: '#0F172A', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          👤 {c.name}
+                        </div>
+                        <div style={{ fontSize: 11, color: '#64748B' }}>
+                          {c.phone ? `📞 ${c.phone}` : 'No mobile saved'}
+                        </div>
+                      </div>
+                      <span style={{ fontSize: 11, fontWeight: 600, color: '#1D4ED8', background: '#EFF6FF', padding: '2px 7px', borderRadius: 999, flexShrink: 0 }}>
+                        {c.bills} {c.bills === 1 ? 'bill' : 'bills'}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
 
               <label className="pos-field-label">
                 <span className="pos-field-caption">Mobile Number</span>
