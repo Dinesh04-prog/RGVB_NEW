@@ -1861,7 +1861,7 @@ export default function App() {
         ...receipt,
         printStyle: ps,
         shop: { name: brand.name, tagline: brand.tagline, address: brand.address, phone: brand.phone, footer: brand.footer, logo: brand.logo },
-        upiQr: ps.qr.show && brand.upiId ? qrDataUrl(upiLinkFor(receipt), ps.qr.size) : '',
+        upiQr: ps.qr.show && brand.upiId ? qrDataUrl(upiLinkFor(receipt), Math.max(150, ps.qr.size)) : '',
       }));
       return;
     }

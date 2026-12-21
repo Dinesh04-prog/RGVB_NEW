@@ -5,17 +5,19 @@ import qrcode from 'qrcode-generator';
 export const upiPayLink = (upiId: string, payeeName: string, amount: number, note: string) =>
   `upi://pay?pa=${upiId.trim()}&pn=${encodeURIComponent(payeeName)}&am=${amount.toFixed(2)}&cu=INR&tn=${encodeURIComponent(note)}`;
 
-/** The QR drawn on a white canvas about `size` px wide (black modules, 4-module quiet zone). */
+/** The QR drawn on a white canvas about `size` px wide (crisp integer-pixel modules, 3-module quiet zone). */
 export const qrCanvas = (text: string, size = 240): HTMLCanvasElement => {
-  const qr = qrcode(0, 'M');
+  const qr = qrcode(0, 'L');
   qr.addData(text);
   qr.make();
   const n = qr.getModuleCount();
-  const quiet = 4;
-  const cell = Math.max(2, Math.floor(size / (n + quiet * 2)));
+  const quiet = 3;
+  // Minimum 4px per module (~0.5mm at 203 DPI) so thermal printers never blur or drop dots
+  const cell = Math.max(4, Math.floor(size / (n + quiet * 2)));
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = cell * (n + quiet * 2);
   const ctx = canvas.getContext('2d')!;
+  ctx.imageSmoothingEnabled = false;
   ctx.fillStyle = '#fff';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.fillStyle = '#000';

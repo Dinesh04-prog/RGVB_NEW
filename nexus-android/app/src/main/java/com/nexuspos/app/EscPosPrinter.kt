@@ -206,11 +206,11 @@ object EscPosPrinter {
                     divider()
                 }
                 "qr" -> if (psShow("qr")) {
-                    val qrSize = psSize("qr", 90).coerceIn(48, 220)
                     val qrXPct = psXPct("qr", 50)
                     val qrCap  = ps?.optJSONObject("qr")?.optString("caption", "Scan to pay") ?: "Scan to pay"
                     val curr   = ps?.optJSONObject("total")?.optString("currencyLabel", "Rs.") ?: "Rs."
-                    renderImage(json.optString("upiQr", ""), qrSize, smooth = false, xPct = qrXPct)?.let {
+                    // Print at native 1:1 pixel size (widthPx = 0) so integer module grid is never distorted
+                    renderImage(json.optString("upiQr", ""), 0, smooth = false, xPct = qrXPct)?.let {
                         w(alignBytes(if (qrXPct <= 25) "left" else if (qrXPct >= 75) "right" else "center"))
                         if (qrCap.isNotEmpty()) line("$qrCap $curr${fmtN(total)}")
                         w(it)
@@ -264,8 +264,8 @@ object EscPosPrinter {
 
             val logoW = if (widthPx > 0) widthPx else raw.width.coerceAtMost(PAPER_W)
             val logoH = (raw.height.toFloat() * logoW / raw.width).toInt()
-            val scaled = Bitmap.createScaledBitmap(raw, logoW, logoH, smooth)
-            raw.recycle()
+            val scaled = if (logoW == raw.width && logoH == raw.height) raw else Bitmap.createScaledBitmap(raw, logoW, logoH, smooth)
+            if (scaled !== raw) raw.recycle()
 
             val bm     = Bitmap.createBitmap(PAPER_W, logoH + 8, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bm)
