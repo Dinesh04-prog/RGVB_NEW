@@ -1,4 +1,4 @@
-import { StrictMode, useState, Component } from 'react'
+import { StrictMode, useEffect, useState, Component } from 'react'
 import type { ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
@@ -7,6 +7,8 @@ import { GoogleOAuthProvider } from '@react-oauth/google'
 import { AuthProvider, useAuth } from './contexts/AuthContext'
 import LoginPage from './components/LoginPage'
 import OwnerApp from './components/OwnerApp'
+import ShopSetup from './components/ShopSetup'
+import { APP_NAME } from './lib/appInfo'
 
 const CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID ?? '';
 
@@ -39,15 +41,23 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
 }
 
 function AuthGate() {
-  const { user, isOwner } = useAuth();
+  const { user, shop, isOwner, ready } = useAuth();
   // Support direct review links: /?review=<id>
   const [reviewId] = useState(() =>
     new URLSearchParams(window.location.search).get('review')
   );
+  const shopName = shop?.name;
+  useEffect(() => { document.title = shopName ? `${shopName} · ${APP_NAME}` : APP_NAME; }, [shopName]);
 
+  if (!ready) return (
+    <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', fontFamily: 'sans-serif', color: '#0a3d62' }}>
+      <div style={{ textAlign: 'center' }}><div style={{ fontSize: '2.5rem' }}>🛒</div>Loading…</div>
+    </div>
+  );
   if (!user) return <LoginPage />;
-  // Owner email or anyone with a direct review link → owner interface
-  if (isOwner || reviewId) return <OwnerApp initialReviewId={reviewId} />;
+  if (!shop) return <ShopSetup />;
+  // The shop's owner → owner panel (a review link opens that bill). Cashiers → billing app.
+  if (isOwner) return <OwnerApp initialReviewId={reviewId} />;
   return <App />;
 }
 

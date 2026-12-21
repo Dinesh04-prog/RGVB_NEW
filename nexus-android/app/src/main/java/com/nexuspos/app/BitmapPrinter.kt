@@ -50,12 +50,12 @@ object BitmapPrinter {
         // ── Shop header ──────────────────────────────────────────────────────
         bold.textSize   = 38f
         bold.textAlign  = Paint.Align.CENTER
-        canvas.drawText("RAJENDRA GVB", PAPER_W / 2f, y + 38f, bold)
+        canvas.drawText(json.optJSONObject("shop")?.optString("name", "").orEmpty().uppercase(), PAPER_W / 2f, y + 38f, bold)
         y += 50f
 
         normal.textSize  = 22f
         normal.textAlign = Paint.Align.CENTER
-        canvas.drawText("Kirana & Grocery Store", PAPER_W / 2f, y + 22f, normal)
+        canvas.drawText(json.optJSONObject("shop")?.optString("tagline", "").orEmpty(), PAPER_W / 2f, y + 22f, normal)
         y += 32f
 
         y = divider(canvas, line, y)
@@ -95,29 +95,39 @@ object BitmapPrinter {
 
             // Wrap name within the fixed name column (18→228px); clear of qty column
             val nameMaxW = NAME_MAX_W
-            normal.textSize  = 22f
+            normal.textSize  = 20f
             normal.textAlign = Paint.Align.LEFT
             val nameLines = wrapText(name, normal, nameMaxW)
-            val lineH = 28f
-            val rowH  = (nameLines.size * lineH + LINE_GAP).coerceAtLeast(32f)
+            val lineH = 26f
+            val rowH  = (nameLines.size * lineH + LINE_GAP).coerceAtLeast(30f)
 
             // Draw name lines (Devanagari rendered via Android font fallback)
             for ((li, ln) in nameLines.withIndex()) {
-                canvas.drawText(ln, MARGIN, y + 22f + li * lineH, normal)
+                canvas.drawText(ln, MARGIN, y + 20f + li * lineH, normal)
             }
 
             // Numbers — each drawn right-aligned at its own fixed column X
             val numPaint = makePaint(bold = false).apply {
-                textSize  = 22f
+                textSize  = 20f
                 textAlign = Paint.Align.RIGHT
             }
-            val numY   = y + 22f   // align to first name line baseline
+            val numY   = y + 20f   // align to first name line baseline
             val qtyStr = if (unit.isNotEmpty()) "${fmtNum(qty)} $unit" else fmtNum(qty)
             canvas.drawText(qtyStr,       COL_QTY,  numY, numPaint)
             canvas.drawText(fmtNum(rate), COL_RATE, numY, numPaint)
             canvas.drawText(fmtNum(amt),  COL_AMT,  numY, numPaint)
 
             y += rowH
+            if (i < items.length() - 1) {
+                val faintSep = Paint().apply {
+                    color       = Color.BLACK
+                    strokeWidth = 1f
+                    style       = Paint.Style.STROKE
+                    pathEffect  = android.graphics.DashPathEffect(floatArrayOf(2f, 6f), 0f)
+                }
+                canvas.drawLine(MARGIN, y + 4f, PAPER_W - MARGIN, y + 4f, faintSep)
+                y += 10f
+            }
         }
 
         y = divider(canvas, line, y)
@@ -136,7 +146,8 @@ object BitmapPrinter {
         // ── Footer ───────────────────────────────────────────────────────────
         normal.textSize  = 22f
         normal.textAlign = Paint.Align.CENTER
-        canvas.drawText("*** Thank You — Visit Again! ***", PAPER_W / 2f, y + 22f, normal)
+        val footer = json.optJSONObject("shop")?.optString("footer", "").orEmpty().ifEmpty { "Thank You — Visit Again!" }
+        canvas.drawText("*** $footer ***", PAPER_W / 2f, y + 22f, normal)
         y += 36f
 
         // Crop to actual content

@@ -1,18 +1,35 @@
-import React, { useState, useEffect, useRef } from "react";
+import { paymentText } from './lib/payment';
+import React, { useState, useEffect, useRef, useMemo } from "react";
 import { useAuth } from "./contexts/AuthContext";
 import {
-  createReview, subscribeToReview, isFirebaseReady,
+  createReview, subscribeToReview, isFirebaseReady, addKhataEntry, writeOrQueue, reduceStockInCloud,
+  updateShop,
   saveInventoryItemToCloud, removeInventoryItemFromCloud,
-  subscribeToInventory, bulkSaveInventoryToFirestore,
+  subscribeToInventory, bulkSaveInventoryToFirestore, restoreInventoryToCloud,
 } from "./lib/firebase";
-import type { ReviewSession } from "./lib/firebase";
+import type { ReviewSession, InventoryItem as InventoryItemCloud } from "./lib/firebase";
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from "html5-qrcode";
 import Fuse from "fuse.js";
 import localforage from 'localforage';
 import html2canvas from 'html2canvas';
-import { saveSale, getSalesHistory } from "./lib/db";
+import { saveSale, getSalesHistory, backupSalesToCloud, salesBackupStatus, restoreSalesFromCloud, getDeviceLetter } from "./lib/db";
 import type { CartItem, Receipt } from "./lib/db";
 import { translateHinglishToMarathi, transliterateDevanagariToLatin, normalizeForSearch, HINGLISH_TO_MARATHI, parseUserQuery, scoreCandidate } from "./lib/phonetic";
+import { itemNameFields, makeSearchKey, withItemNames } from "./lib/itemNames";
+import { getUnitMultiplier, isDozenUnit, isPieceUnit, sameUnit, STANDARD_UNITS } from "./lib/units";
+import { brandOf, isPrinterText } from "./lib/shopBrand";
+import { loadPrintStyle } from "./lib/printStyle";
+import { upiPayLink, qrCanvas, qrDataUrl } from "./lib/upiQr";
+import KhataPanel from "./components/KhataPanel";
+import { APP_NAME } from "./lib/appInfo";
+import { usePhotoScanFill } from "./lib/usePhotoScanFill";
+import { InventoryTile, ItemThumb, INVENTORY_TILE_CSS } from "./components/InventoryTile";
+import { ItemImageField } from "./components/ItemImageField";
+import { withImage } from "./lib/itemImage";
+import { openExternalUrl, saveFile, XLSX_MIME } from "./lib/androidApp";
+import { inventoryToXlsx, rowToItem, fixImportedImages } from "./lib/inventoryExcel";
+import { PhotoScanButton, PhotoScanNotices, PhotoScanDebug, MrpChoices, NameChoices, QtyChoices, ScanSuggestion } from "./components/PhotoScanFill";
+import PosTab from "./components/PosTab";
 
 interface InventoryItem {
   id: string;
@@ -28,34 +45,30 @@ interface InventoryItem {
   purchase_price?: number;
   barcode?: string;
   unit_rates?: Record<string, number>; // per-unit custom rates e.g. { bag: 550, kg: 120, "250g": 15 }
+  net_qty?: string;      // pack size, e.g. "250 g" (photo add)
+  expiry_date?: string;  // ISO yyyy-MM-dd
+  mfg_date?: string;     // ISO yyyy-MM-dd
+  full_name_eng?: string; // long name read from the pack (search only; name/name_eng hold the short name)
+  image?: string;        // small JPEG data URL (≤ 25 KB), see lib/itemImage.ts
 }
 
-const getUnitMultiplier = (targetUnit: string, baseUnit: string) => {
-  const t = targetUnit.trim().toLowerCase();
-  const b = baseUnit.trim().toLowerCase();
-  if (t === b) return 1;
-
-  const isKg = (u: string) => /^(kg|kilo|kilograms?|kilos?)$/.test(u);
-  const isG = (u: string) => /^(g|gm|grams?)$/.test(u);
-  const isL = (u: string) => /^(l|lit|liters?|litres?)$/.test(u);
-  const isMl = (u: string) => /^(ml|mili|mililiters?|milliliters?|mal)$/.test(u);
-  const isPcs = (u: string) => /^(pc|pcs|pieces?|units?|nos?|numbers?|pack|packet|box)$/.test(u);
-  const isDozen = (u: string) => /^(dz|dozens?|dzn)$/.test(u);
-
-  if (isG(t) && isKg(b)) return 1 / 1000;
-  if (isKg(t) && isG(b)) return 1000;
-  if (isMl(t) && isL(b)) return 1 / 1000;
-  if (isL(t) && isMl(b)) return 1000;
-  if (isDozen(t) && isPcs(b)) return 12;
-  if (isPcs(t) && isDozen(b)) return 1 / 12;
-
-  return 1;
-};
-
 export default function App() {
-  const { user, logout } = useAuth();
-  const [activeTab, setActiveTab] = useState("billing");
-  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const { user, shop, logout, refreshShop } = useAuth();
+  // Shop name, tagline, footer, logo, bill prefix… from the owner's shop settings (lib/shopBrand.ts)
+  const brand = brandOf(shop);
+
+  // Bills in the cloud: copy what is not there yet (bills from before this version too) and claim this phone's letter
+  const [cloudBills, setCloudBills] = useState<{ total: number; backedUp: number } | null>(null);
+  const [cloudMsg, setCloudMsg] = useState('');
+  const [cloudBusy, setCloudBusy] = useState(false);
+  const refreshCloudBills = () => salesBackupStatus().then(setCloudBills).catch(() => { });
+  useEffect(() => {
+    if (!isFirebaseReady) return;
+    getDeviceLetter().catch(() => { });
+    backupSalesToCloud().then(refreshCloudBills);
+  }, []);
+
+  const [activeTab, setActiveTab] = useState("pos");
   const [inventory, setInventory] = useState<InventoryItem[]>([]);
   const [fuse, setFuse] = useState<Fuse<InventoryItem> | null>(null);
 
@@ -71,7 +84,7 @@ export default function App() {
 
   // Inventory state
   const [stockQuery, setStockQuery] = useState("");
-  const [imeEnabled, setImeEnabled] = useState(true);
+  const imeEnabled = true;
   const [stockPage, setStockPage] = useState(1);
   const ITEMS_PER_PAGE = 10;
   const [favoriteIds, setFavoriteIds] = useState<Set<string>>(new Set());
@@ -80,6 +93,8 @@ export default function App() {
   const [xlsxFileName, setXlsxFileName] = useState<string>("");
   const [uploadStatus, setUploadStatus] = useState<string>("");
   const [isEditVoiceActive, setIsEditVoiceActive] = useState(false);
+  // Save was tried on this popup item with both names empty
+  const [editNameErrorFor, setEditNameErrorFor] = useState<string | null>(null);
   const [newRateUnit, setNewRateUnit] = useState("");
   const [newRateValue, setNewRateValue] = useState("");
 
@@ -91,13 +106,33 @@ export default function App() {
   const [quickAddItem, setQuickAddItem] = useState<{ name: string; price: string; unit: string; barcode?: string } | null>(null);
 
   // Reports state
-  const [totalProfit, setTotalProfit] = useState(0);
   const [allSales, setAllSales] = useState<Receipt[]>([]);
+  const [reportRange, setReportRange] = useState<'today' | 'week' | 'month' | 'all'>('all');
 
   // Customer state
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
   const [lastReceipt, setLastReceipt] = useState<Receipt | null>(null);
+  // UPI QR for the bill just made (shop's UPI ID in its settings): any UPI app scans it with the amount filled in
+  const upiLinkFor = (r: Receipt) => (brand.upiId ? upiPayLink(brand.upiId, brand.name, r.total, `Bill ${r.receipt_no}`) : '');
+  // "Put on udhaar" on the Bill saved screen: form shown when the bill has no customer; done = bill number recorded
+  const [udhaarForm, setUdhaarForm] = useState<{ name: string; phone: string } | null>(null);
+  const [udhaarDone, setUdhaarDone] = useState<{ bill: string; who: string } | null>(null);
+  const [udhaarBusy, setUdhaarBusy] = useState(false);
+  const putOnUdhaar = async (r: Receipt, name: string, phone: string) => {
+    if (!name.trim() && phone.replace(/\D/g, '').length !== 10) { setUdhaarForm({ name, phone }); return; }
+    setUdhaarBusy(true);
+    try {
+      await writeOrQueue(addKhataEntry({ name, phone }, { type: 'udhaar', amount: r.total, billNo: r.receipt_no }));
+      setUdhaarDone({ bill: r.receipt_no, who: name.trim() || phone.trim() }); setUdhaarForm(null);
+    } catch (err) { console.error(err); alert('Could not add to udhaar. Try again.'); }
+    finally { setUdhaarBusy(false); }
+  };
+  const lastReceiptQr = useMemo(
+    () => (lastReceipt && !lastReceipt.payment && brand.upiId ? qrDataUrl(upiLinkFor(lastReceipt), 240) : ''),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [lastReceipt, brand.upiId, brand.name],
+  );
   const [isCustomerModalOpen, setIsCustomerModalOpen] = useState(false);
   const [receiptShareOpen, setReceiptShareOpen] = useState(false);
   const [viewingReceipt, setViewingReceipt] = useState<Receipt | null>(null);
@@ -108,6 +143,10 @@ export default function App() {
 
   // Short Billing
   const [sbCart, setSbCart] = useState<CartItem[]>([]);
+
+  // POS Tab (Blinkit-style catalog billing)
+  const [posCart, setPosCart] = useState<CartItem[]>([]);
+  const [posToast, setPosToast] = useState("");
 
   const [sbModal, setSbModal] = useState<{ name: string; qty: number; unit: string; rate: number; isEdit?: boolean; editIndex?: number } | null>(null);
   const [sbHeldBills, setSbHeldBills] = useState<{ id: string; cart: CartItem[]; customerName: string; customerPhone: string; heldAt: number }[]>([]);
@@ -123,10 +162,10 @@ export default function App() {
   const [isShortBillMode, setIsShortBillMode] = useState(false);
 
   // Bluetooth Printer
-  const [btStatus, setBtStatus] = useState<'idle'|'connecting'|'connected'|'error'>('idle');
+  const [btStatus, setBtStatus] = useState<'idle' | 'connecting' | 'connected' | 'error'>('idle');
   const [btDeviceName, setBtDeviceName] = useState('');
   const btPrinterCharRef = useRef<any>(null);
-  const btPrinterDevRef  = useRef<any>(null);
+  const btPrinterDevRef = useRef<any>(null);
 
   const formatName = (name: string) => {
     return (name || "").replace(/\s*\([\d\.\s]*(kg|g|gm|ml|l|L|Piece|Pack|Pack of \d+|unit|liter|litre)\)\s*$/i, "").trim();
@@ -134,13 +173,15 @@ export default function App() {
 
   const fuseOptions = {
     keys: [
-      { name: "search_key",   weight: 3   },
+      { name: "search_key", weight: 3 },
       { name: "name_marathi", weight: 1.5 },
-      { name: "name",         weight: 1   },
-      { name: "name_eng",     weight: 1   },
-      { name: "brand",        weight: 1   },
-      { name: "id",           weight: 0.5 },
-      { name: "barcode",      weight: 0.5 },
+      { name: "name", weight: 1 },
+      { name: "name_eng", weight: 1 },
+      { name: "brand", weight: 1 },
+      { name: "id", weight: 0.5 },
+      { name: "barcode", weight: 0.5 },
+      { name: "net_qty", weight: 0.5 },
+      { name: "full_name_eng", weight: 0.3 },
     ],
     threshold: 0.45, ignoreLocation: true, distance: 300,
     minMatchCharLength: 2, shouldSort: true, includeScore: true,
@@ -153,10 +194,21 @@ export default function App() {
     if (isFirebaseReady) {
       // Firebase mode: Firestore is the source of truth.
       // Show cached data instantly while Firestore loads.
-      localforage.getItem('custom_inventory').then((cached) => {
+      localforage.getItem('custom_inventory').then(async (cached) => {
         if (cached && Array.isArray(cached) && (cached as InventoryItem[]).length > 0) {
           setInventory(cached as InventoryItem[]);
           setFuse(new Fuse(cached as InventoryItem[], fuseOptions));
+        } else {
+          try {
+            const res = await fetch("/inventory.json");
+            if (res.ok) {
+              const json = await res.json();
+              if (Array.isArray(json) && json.length > 0) {
+                setInventory(json);
+                setFuse(new Fuse(json, fuseOptions));
+              }
+            }
+          } catch (_) { }
         }
       });
       // Subscribe to full inventory — fires on every add/edit/delete.
@@ -184,7 +236,7 @@ export default function App() {
                 await localforage.setItem('custom_inventory', json);
               }
             }
-          } catch (_) {}
+          } catch (_) { }
         }
         setInventory(items);
         setFuse(new Fuse(items, fuseOptions));
@@ -193,7 +245,7 @@ export default function App() {
     }
 
     return () => { if (invOverridesUnsubRef.current) invOverridesUnsubRef.current(); };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -219,8 +271,6 @@ export default function App() {
     if (activeTab === "reports" || activeTab === "customers" || activeTab === "receipts") {
       getSalesHistory().then((sales: Receipt[]) => {
         setAllSales(sales);
-        const total = sales.reduce((acc: number, sale: Receipt) => acc + sale.total, 0);
-        setTotalProfit(total);
       });
     }
     if (activeTab === 'shortbilling') {
@@ -241,12 +291,12 @@ export default function App() {
       const key = String(item.search_key || '').trim().toLowerCase();
       if (!key) return false;
       return key === q || key.startsWith(q) ||
-             (normQ0 && normQ0 !== q && (key === normQ0 || key.startsWith(normQ0)));
+        (normQ0 && normQ0 !== q && (key === normQ0 || key.startsWith(normQ0)));
     });
     if (skMatches.length > 0) {
       setSuggestions(
         [...skMatches]
-          .sort((a, b) => String(a.search_key||'').length - String(b.search_key||'').length)
+          .sort((a, b) => String(a.search_key || '').length - String(b.search_key || '').length)
           .slice(0, 15)
       );
       return;
@@ -287,14 +337,14 @@ export default function App() {
         pool = inventory.filter(item => {
           const ib = (item.brand || '').toLowerCase();
           return ib === parsed.brandHint ||
-                 ib.startsWith(parsed.brandHint!) ||
-                 parsed.brandHint!.startsWith(ib);
+            ib.startsWith(parsed.brandHint!) ||
+            parsed.brandHint!.startsWith(ib);
         });
         // Fuzzy name search within brand pool
         if (nameQ && pool.length > 0) {
           const bFuse = new Fuse(pool, {
             keys: [{ name: 'search_key', weight: 3 }, { name: 'name_marathi', weight: 2 },
-                   { name: 'name', weight: 2 }, { name: 'name_eng', weight: 1.5 }],
+            { name: 'name', weight: 2 }, { name: 'name_eng', weight: 1.5 }],
             threshold: 0.5, ignoreLocation: true, shouldSort: true, includeScore: true,
           });
           const bSeen = new Set<string>();
@@ -344,7 +394,7 @@ export default function App() {
           if (nameQ2) {
             const bFuse2 = new Fuse(bItems, {
               keys: [{ name: 'search_key', weight: 3 }, { name: 'name', weight: 2 },
-                     { name: 'name_marathi', weight: 2 }, { name: 'name_eng', weight: 2 }],
+              { name: 'name_marathi', weight: 2 }, { name: 'name_eng', weight: 2 }],
               threshold: 0.45, ignoreLocation: true, shouldSort: true, includeScore: true,
             });
             const br = bFuse2.search(nameQ2, { limit: 15 });
@@ -358,17 +408,17 @@ export default function App() {
 
     // Multi-variant Fuse search (typo tolerance + Marathi translation + normalization)
     const marathiQ = translateHinglishToMarathi(query);
-    const normQ    = normalizeForSearch(q);
+    const normQ = normalizeForSearch(q);
     const variants = new Set<string>([query]);
     if (marathiQ && marathiQ !== query) variants.add(marathiQ);
-    if (normQ    && normQ    !== q    ) variants.add(normQ);
+    if (normQ && normQ !== q) variants.add(normQ);
     for (const w of words) {
       const d = HINGLISH_TO_MARATHI[w];
       if (d) { variants.add(d); variants.add(q.replace(w, d)); }
       const nw = normalizeForSearch(w); if (nw && nw !== w) variants.add(nw);
       const mw = translateHinglishToMarathi(w); if (mw && mw !== w) variants.add(mw);
     }
-    const seen2  = new Set<string>();
+    const seen2 = new Set<string>();
     const merged: InventoryItem[] = [];
     for (const v of variants) {
       for (const r of fuse.search(v, { limit: 15 })) {
@@ -391,7 +441,7 @@ export default function App() {
 
 
   // Modals simulation state
-  const [modalItem, setModalItem] = useState<{ item: InventoryItem | CartItem, qty: number, rate: number, isEdit: boolean, index: number | null, cartUnit: string, multiplier: number } | null>(null);
+  const [modalItem, setModalItem] = useState<{ item: InventoryItem | CartItem, qty: number, rate: number, isEdit: boolean, index: number | null, cartUnit: string, multiplier: number, nameMr: string } | null>(null);
   const [voiceContext, setVoiceContext] = useState<{ qty: number, cartUnit: string } | null>(null);
   const lastParsedRef = useRef<{ qty: number; cartUnit: string } | null>(null);
   const voiceConfidentRef = useRef(false);
@@ -402,23 +452,102 @@ export default function App() {
   const reviewUnsubRef = useRef<(() => void) | null>(null);
   const invOverridesUnsubRef = useRef<(() => void) | null>(null);
   const [inventoryEditItem, setInventoryEditItem] = useState<InventoryItem | null>(null);
+  const [billAfterInventorySave, setBillAfterInventorySave] = useState<false | 'billing' | 'pos'>(false);
+  const [isSavingInventoryEdit, setIsSavingInventoryEdit] = useState(false);
+  const [inventoryEditError, setInventoryEditError] = useState('');
+  const [pendingBillItem, setPendingBillItem] = useState<InventoryItem | null>(null);
+  // Camera fill inside the Add / Edit popup (Android app only): fills empty fields, same save path
+  const photoScan = usePhotoScanFill({
+    item: inventoryEditItem, setItem: setInventoryEditItem, inventory,
+    newItem: () => ({ id: `INV-${Date.now()}`, name: '', unit: 'kg', price: 0, purchase_price: 0, stock_quantity: 0, barcode: '' }),
+  });
   const [isScanning, setIsScanning] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
   const [torchSupported, setTorchSupported] = useState(false);
   const [scanFeedback, setScanFeedback] = useState("");
   const [scannedBarcode, setScannedBarcode] = useState<string | null>(null);
+  const [scanContext, setScanContext] = useState<'billing' | 'inventory' | 'pos'>('billing');
   const scannerRef = useRef<any>(null);
-  // Stable refs so the scanner success callback always sees latest inventory/fuse
+  // Stable ref so the scanner callback always checks the latest inventory
   const inventoryRef = useRef<InventoryItem[]>([]);
-  const fuseRef = useRef<Fuse<InventoryItem> | null>(null);
   useEffect(() => { inventoryRef.current = inventory; }, [inventory]);
-  useEffect(() => { fuseRef.current = fuse; }, [fuse]);
+
+  const addItemToPosCart = (item: InventoryItem) => {
+    const displayName = formatName(item.name_marathi || item.name_eng || item.name) || item.name;
+    const itemBarcode = (item.barcode || '').trim().toLowerCase();
+    const normDisplayName = displayName.trim().toLowerCase();
+    let updatedQty = 1;
+
+    setPosCart(prev => {
+      const idx = prev.findIndex(c => {
+        if (c.id === item.id) return true;
+        if (itemBarcode) {
+          const invMatch = inventoryRef.current.find(inv => inv.id === c.id);
+          if (invMatch?.barcode && invMatch.barcode.trim().toLowerCase() === itemBarcode) {
+            return true;
+          }
+        }
+        return !!normDisplayName && c.name.trim().toLowerCase() === normDisplayName;
+      });
+      if (idx === -1) {
+        const unit = item.unit || 'pcs';
+        const rate = item.price || 0;
+        updatedQty = 1;
+        return [...prev, {
+          id: item.id,
+          name: displayName,
+          name_marathi: item.name_marathi,
+          unit,
+          qty: 1,
+          rate,
+          purchase_price: item.purchase_price || 0,
+          total: Number(rate.toFixed(2)),
+          cartUnit: unit,
+          multiplier: 1,
+        }];
+      }
+      const existing = prev[idx];
+      const nextQty = Number((existing.qty + 1).toFixed(2));
+      updatedQty = nextQty;
+      const mult = existing.multiplier || 1;
+      return prev.map((c, i) => i === idx ? { ...existing, qty: nextQty, total: Number((nextQty * existing.rate * mult).toFixed(2)) } : c);
+    });
+    setPosToast(`✓ ${displayName} (Qty: ${updatedQty})`);
+    setTimeout(() => setPosToast(""), 2200);
+  };
 
   const stopScanner = () => {
     if (scannerRef.current) {
-      try { scannerRef.current.stop().catch(() => {}); } catch (_) {}
+      try { scannerRef.current.stop().catch(() => { }); } catch (_) { }
       scannerRef.current = null;
     }
+  };
+
+  const openNewInventoryModal = (opts: {
+    barcode?: string;
+    name?: string;
+    unit?: string;
+    billAfter?: false | 'billing' | 'pos';
+  } = {}) => {
+    const rawName = (opts.name || '').trim();
+    setInventoryEditError('');
+    setPendingBillItem(null);
+    setBillAfterInventorySave(opts.billAfter ?? false);
+    setInventoryEditItem({
+      id: `INV-${Date.now()}`,
+      name: rawName,
+      ...(rawName ? { name_marathi: rawName, name_eng: rawName } : {}),
+      unit: opts.unit || 'kg',
+      price: 0,
+      purchase_price: 0,
+      stock_quantity: 0,
+      barcode: (opts.barcode || '').trim(),
+    });
+  };
+
+  const startBarcodeScan = (context: 'billing' | 'inventory' | 'pos') => {
+    setScanContext(context);
+    setIsScanning(true);
   };
 
   // Process barcode after scanner has fully stopped
@@ -427,24 +556,42 @@ export default function App() {
     const clean = scannedBarcode;
     setScannedBarcode(null);
     const inv = inventoryRef.current;
-    const f   = fuseRef.current;
+    // Barcodes are identifiers, so only an exact match may select an item.
+    // Keep fuzzy name search out of this path to avoid billing a similar product.
+    const scanned = clean.trim().toLowerCase();
     const match = inv.find(i =>
-      i.id.toLowerCase() === clean.toLowerCase() ||
-      (i.barcode && i.barcode.toLowerCase() === clean.toLowerCase())
+      i.id.trim().toLowerCase() === scanned ||
+      (i.barcode && i.barcode.trim().toLowerCase() === scanned)
     );
+    if (scanContext === 'inventory') {
+      if (match) {
+        setBillAfterInventorySave(false);
+        setInventoryEditError('');
+        setPendingBillItem(null);
+        setInventoryEditItem(match);
+      } else {
+        openNewInventoryModal({ barcode: clean.trim(), unit: 'kg', billAfter: false });
+      }
+      return;
+    }
+
+    if (scanContext === 'pos') {
+      if (match) {
+        addItemToPosCart(match);
+      } else {
+        openNewInventoryModal({ barcode: clean.trim(), unit: 'pcs', billAfter: 'pos' });
+      }
+      return;
+    }
+
     if (match) {
       selectItemForModal(match);
     } else {
-      const results = f?.search(clean);
-      if (results && results.length > 0) {
-        selectItemForModal(results[0].item);
-      } else {
-        // Barcode not in inventory — open quick-add with barcode pre-attached
-        setQuickAddItem({ name: '', price: '', unit: 'pcs', barcode: clean });
-      }
+      // Use the full inventory form so the scanned item can be completely set up.
+      openNewInventoryModal({ barcode: clean.trim(), unit: 'pcs', billAfter: 'billing' });
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scannedBarcode, isScanning]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scannedBarcode, isScanning, scanContext]);
 
   useEffect(() => {
     if (!isScanning) {
@@ -489,14 +636,14 @@ export default function App() {
           setScanFeedback(`✓ ${clean}`);
           scanner.stop()
             .then(() => { setIsScanning(false); setScannedBarcode(clean); })
-            .catch(() =>  { setIsScanning(false); setScannedBarcode(clean); });
+            .catch(() => { setIsScanning(false); setScannedBarcode(clean); });
         },
-        () => {}   // per-frame error — ignore
+        () => { }   // per-frame error — ignore
       ).then(() => {
         try {
           const caps = scanner.getRunningTrackCapabilities?.() as any;
           if (caps?.torch) setTorchSupported(true);
-        } catch (_) {}
+        } catch (_) { }
       }).catch((err: any) => {
         console.error("Camera error:", err);
         setIsScanning(false);
@@ -512,23 +659,100 @@ export default function App() {
     try {
       await scannerRef.current.applyVideoConstraints({ advanced: [{ torch: !torchOn }] });
       setTorchOn(t => !t);
-    } catch (_) {}
+    } catch (_) { }
   };
 
-  const saveInventoryEdit = async () => {
-    if (!inventoryEditItem) return;
-    const exists = inventory.find(i => i.id === inventoryEditItem.id);
+  // Single write path for inventory add/edit (manual form and photo add):
+  // local state → IndexedDB cache → Fuse index → Firestore (best-effort) → xlsx auto-sync.
+  const upsertInventoryItem = async (item: InventoryItem) => {
+    const exists = inventory.find(i => i.id === item.id);
     const newInv = exists
-      ? inventory.map(i => i.id === inventoryEditItem.id ? inventoryEditItem : i)
-      : [...inventory, inventoryEditItem];
+      ? inventory.map(i => i.id === item.id ? item : i)
+      : [...inventory, item];
     // Always update local state immediately so the UI reflects the change
+    inventoryRef.current = newInv;
     setInventory(newInv);
     await localforage.setItem('custom_inventory', newInv);
-    setFuse(new Fuse(newInv, { keys: [{ name: "search_key", weight: 3 }, { name: "name_marathi", weight: 1.5 }, { name: "name", weight: 1 }, { name: "name_eng", weight: 1 }, { name: "brand", weight: 1 }], threshold: 0.45, ignoreLocation: true, distance: 300, minMatchCharLength: 2, shouldSort: true, includeScore: true }));
+    setFuse(new Fuse(newInv, { keys: [{ name: "search_key", weight: 3 }, { name: "name_marathi", weight: 1.5 }, { name: "name", weight: 1 }, { name: "name_eng", weight: 1 }, { name: "brand", weight: 1 }, { name: "net_qty", weight: 0.5 }, { name: "full_name_eng", weight: 0.3 }], threshold: 0.45, ignoreLocation: true, distance: 300, minMatchCharLength: 2, shouldSort: true, includeScore: true }));
     // Best-effort Firebase sync — never block the save on network
-    try { await saveInventoryItemToCloud(inventoryEditItem); } catch (err) { console.error("Firebase sync failed:", err); }
+    try { await saveInventoryItemToCloud(item); } catch (err) { console.error("Firebase sync failed:", err); }
     await syncInventoryToXlsx(newInv);
-    setInventoryEditItem(null);
+  };
+
+  const saveInventoryEdit = async (addToBillAfterSave?: boolean) => {
+    if (!inventoryEditItem || isSavingInventoryEdit || photoScan.blockSave) return;
+
+    if (pendingBillItem) {
+      try {
+        addItemToPosCart(pendingBillItem);
+        setPendingBillItem(null);
+        setInventoryEditError('');
+        setInventoryEditItem(null);
+        setBillAfterInventorySave(false);
+      } catch {
+        setInventoryEditError('Could not add item to bill. Please try again.');
+      }
+      return;
+    }
+
+    // Two separate name fields; at least one is needed. `name` = Marathi if present, otherwise English.
+    const names = itemNameFields(inventoryEditItem);
+    if (!names.eng.trim() && !names.marathi.trim()) { setEditNameErrorFor(inventoryEditItem.id); return; }
+
+    // Prevent duplicate barcode registration across inventory items
+    const rawBarcode = (inventoryEditItem.barcode || '').trim();
+    const normBarcode = rawBarcode.toLowerCase();
+    if (normBarcode) {
+      const duplicate = inventory.find(
+        i => i.id !== inventoryEditItem.id && (i.barcode || '').trim().toLowerCase() === normBarcode
+      );
+      if (duplicate) {
+        const dupName = duplicate.name_marathi || duplicate.name_eng || duplicate.name;
+        setInventoryEditError(`Barcode "${rawBarcode}" already exists on "${dupName}".`);
+        return;
+      }
+    }
+
+    let item = withItemNames(inventoryEditItem, { eng: names.eng.trim(), marathi: names.marathi.trim() });
+    if (rawBarcode) item = { ...item, barcode: rawBarcode };
+    // New items get the shop's short code (4 Latin + 4 Devanagari chars) if none was set
+    if (!item.search_key && !inventory.some(i => i.id === item.id)) {
+      const mr = item.name_marathi || item.name || '';
+      const en = item.name_eng || (/[ऀ-ॿ]/.test(mr) ? transliterateDevanagariToLatin(mr) : mr);
+      if (mr.trim()) item = { ...item, search_key: makeSearchKey(en, mr) };
+    }
+
+    setIsSavingInventoryEdit(true);
+    setInventoryEditError('');
+    try {
+      await upsertInventoryItem(item);
+      photoScan.onSaved(item);
+    } catch {
+      setInventoryEditError('Failed to save product to inventory. Please try again.');
+      setIsSavingInventoryEdit(false);
+      return;
+    }
+
+    const shouldBillAfter = addToBillAfterSave ?? Boolean(billAfterInventorySave);
+    try {
+      if (shouldBillAfter && billAfterInventorySave === 'pos') {
+        addItemToPosCart(item);
+        setInventoryEditItem(null);
+        setBillAfterInventorySave(false);
+      } else if (shouldBillAfter && billAfterInventorySave === 'billing') {
+        setInventoryEditItem(null);
+        setBillAfterInventorySave(false);
+        selectItemForModal(item);
+      } else {
+        setInventoryEditItem(null);
+        setBillAfterInventorySave(false);
+      }
+    } catch {
+      setPendingBillItem(item);
+      setInventoryEditError('Product saved to inventory, but adding to bill failed. Tap "Retry Add to Bill".');
+    } finally {
+      setIsSavingInventoryEdit(false);
+    }
   };
 
   const toggleFavorite = (id: string) => {
@@ -540,17 +764,17 @@ export default function App() {
     });
   };
 
-  const deleteInventoryItem = async () => {
-    if (!inventoryEditItem) return;
-    const itemName = inventoryEditItem.name_marathi || inventoryEditItem.name || "this item";
+  const deleteInventoryItem = async (target: InventoryItem | null = inventoryEditItem) => {
+    if (!target) return;
+    const itemName = target.name_marathi || target.name || "this item";
     if (!confirm(`Delete "${itemName}" from inventory? This cannot be undone.`)) return;
-    const newInv = inventory.filter(i => i.id !== inventoryEditItem.id);
+    const newInv = inventory.filter(i => i.id !== target.id);
     // Always update local state immediately
     setInventory(newInv);
     await localforage.setItem('custom_inventory', newInv);
-    setFuse(new Fuse(newInv, { keys: [{ name: "search_key", weight: 3 }, { name: "name_marathi", weight: 1.5 }, { name: "name", weight: 1 }, { name: "name_eng", weight: 1 }, { name: "brand", weight: 1 }], threshold: 0.45, ignoreLocation: true, distance: 300, minMatchCharLength: 2, shouldSort: true, includeScore: true }));
+    setFuse(new Fuse(newInv, { keys: [{ name: "search_key", weight: 3 }, { name: "name_marathi", weight: 1.5 }, { name: "name", weight: 1 }, { name: "name_eng", weight: 1 }, { name: "brand", weight: 1 }, { name: "net_qty", weight: 0.5 }, { name: "full_name_eng", weight: 0.3 }], threshold: 0.45, ignoreLocation: true, distance: 300, minMatchCharLength: 2, shouldSort: true, includeScore: true }));
     // Best-effort Firebase sync
-    try { await removeInventoryItemFromCloud(inventoryEditItem.id); } catch (err) { console.error("Firebase sync failed:", err); }
+    try { await removeInventoryItemFromCloud(target.id); } catch (err) { console.error("Firebase sync failed:", err); }
     await syncInventoryToXlsx(newInv);
     setInventoryEditItem(null);
   };
@@ -573,9 +797,9 @@ export default function App() {
   const parseInventoryVoice = (raw: string): { name: string; unit: string } => {
     let t = raw.toLowerCase().trim();
     // Normalize spoken numbers
-    t = t.replace(/एक/g,'1').replace(/दोन/g,'2').replace(/तीन/g,'3').replace(/चार/g,'4')
-         .replace(/पाच/g,'5').replace(/सहा/g,'6').replace(/सात/g,'7').replace(/आठ/g,'8')
-         .replace(/नऊ/g,'9').replace(/दहा/g,'10').replace(/पन्नास/g,'50').replace(/शंभर/g,'100');
+    t = t.replace(/एक/g, '1').replace(/दोन/g, '2').replace(/तीन/g, '3').replace(/चार/g, '4')
+      .replace(/पाच/g, '5').replace(/सहा/g, '6').replace(/सात/g, '7').replace(/आठ/g, '8')
+      .replace(/नऊ/g, '9').replace(/दहा/g, '10').replace(/पन्नास/g, '50').replace(/शंभर/g, '100');
 
     let unit = '';
     // Traditional Indian units first
@@ -604,11 +828,11 @@ export default function App() {
         const qty = parseFloat(m[1]);
         const u = m[2].toLowerCase();
         t = t.replace(m[0], '');
-        if (/किलो|kilo|kg/.test(u))       unit = qty >= 100 ? `${qty}g`  : `${qty}kg`;
+        if (/किलो|kilo|kg/.test(u)) unit = qty >= 100 ? `${qty}g` : `${qty}kg`;
         else if (/ग्राम|gram|gm/.test(u) || u === 'g') unit = `${qty}g`;
-        else if (/ml|मिली/.test(u))        unit = `${qty}ml`;
+        else if (/ml|मिली/.test(u)) unit = `${qty}ml`;
         else if (/liter|litre/.test(u) || u === 'l') unit = qty >= 100 ? `${qty}ml` : `${qty}L`;
-        else                               unit = `${qty} ${u}`;
+        else unit = `${qty} ${u}`;
       }
     }
     return { name: t.replace(/\s+/g, ' ').trim(), unit };
@@ -652,19 +876,6 @@ export default function App() {
     recognition.start();
   };
 
-  const toggleEditNameLanguage = () => {
-    if (!inventoryEditItem) return;
-    const current = inventoryEditItem.name_marathi || inventoryEditItem.name || '';
-    const hasDevanagari = /[ऀ-ॿ]/.test(current);
-    if (hasDevanagari) {
-      const latin = transliterateDevanagariToLatin(current);
-      setInventoryEditItem({ ...inventoryEditItem, name_marathi: latin, name: latin });
-    } else {
-      const marathi = translateHinglishToMarathi(current);
-      setInventoryEditItem({ ...inventoryEditItem, name_marathi: marathi, name: marathi });
-    }
-  };
-
   const loadReceiptToCart = (receipt: Receipt) => {
     setCart(receipt.items.map(item => ({ ...item })));
     setCustomerName(receipt.customerName || "");
@@ -676,20 +887,9 @@ export default function App() {
   const exportInventoryToExcel = async () => {
     try {
       const XLSX = await import("xlsx");
-      const mappedData = inventory.map(i => ({
-        SKU_ID: i.id,
-        Item_Name: i.name,
-        Marathi_Name: i.name_marathi,
-        English_Name: i.name_eng,
-        Weight_Volume: i.unit,
-        Selling_Price_INR: i.price,
-        Purchase_Price_INR: i.purchase_price || 0,
-        Stock_Quantity: i.stock_quantity ?? i.stock_qty ?? 0
-      }));
-      const ws = XLSX.utils.json_to_sheet(mappedData);
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, "Inventory");
-      XLSX.writeFile(wb, "Updated_Inventory.xlsx");
+      // Every item detail and the picture, so the file can restore a lost inventory
+      const out = inventoryToXlsx(XLSX, inventory as InventoryItemCloud[]);
+      await saveFile("Updated_Inventory.xlsx", new Blob([out], { type: XLSX_MIME }));
     } catch (err) {
       console.error(err);
       alert("Error exporting Excel file.");
@@ -711,7 +911,11 @@ export default function App() {
       createdAt: Date.now(),
     };
     try {
-      await createReview(session);
+      // The Firestore SDK keeps retrying when the daily free quota is used up, so don't wait forever.
+      const saved = await Promise.race([
+        createReview(session).then(() => true),
+        new Promise<false>(r => setTimeout(() => r(false), 15000)),
+      ]);
       setReviewStatus('pending');
       // Listen for owner's response
       if (reviewUnsubRef.current) reviewUnsubRef.current();
@@ -727,15 +931,31 @@ export default function App() {
           if (reviewUnsubRef.current) { reviewUnsubRef.current(); reviewUnsubRef.current = null; }
         }
       });
-      // Open WhatsApp with review link
-      const appUrl = import.meta.env.VITE_APP_URL || 'http://localhost:5173';
-      const ownerPhone = import.meta.env.VITE_OWNER_PHONE || '';
-      const link = `${appUrl}/?review=${id}`;
+      if (!saved) {
+        alert('The bill could not reach the owner yet: the database did not answer.\n\n' +
+          'Check the internet. If it is fine, the free daily database limit may be used up (it resets every day); ' +
+          'the bill is sent automatically when the database answers again. Tap "Cancel" on the review banner to bill without the owner.');
+        return;
+      }
+      // WhatsApp message. The app's own address (appassets.androidplatform.net) only exists inside the app,
+      // so then the owner is told where to find the bill instead of getting a dead link.
+      const appUrl = (import.meta.env.VITE_APP_URL || 'http://localhost:5173').replace(/\/$/, '');
+      const linkWorks = /^https?:\/\//.test(appUrl) && !appUrl.includes('appassets.androidplatform.net');
+      // The shop's own WhatsApp (Shop settings); none set → WhatsApp lets the cashier pick the contact
+      const ownerPhone = brand.whatsapp;
       const total = cart.reduce((s, i) => s + i.total, 0);
-      const msg = `📋 *Bill Review Request*\n\nFrom: ${user?.name ?? 'Cashier'}\nCustomer: ${session.customerName}\nItems: ${cart.length} | Total: ₹${total.toFixed(0)}\n\nPlease review & update rates:\n${link}`;
-      window.open(`https://wa.me/${ownerPhone}?text=${encodeURIComponent(msg)}`, '_blank');
+      const how = linkWorks
+        ? `Please review & update rates:\n${appUrl}/?review=${id}`
+        : `Please open the ${APP_NAME} app → BILLS → Pending to review & update rates.`;
+      const msg = `📋 *Bill Review Request*\n\nFrom: ${user?.name ?? 'Cashier'}\nCustomer: ${session.customerName}\nItems: ${cart.length} | Total: ₹${total.toFixed(0)}\n\n${how}`;
+      openExternalUrl(`https://wa.me/${ownerPhone}?text=${encodeURIComponent(msg)}`);
     } catch (e) {
-      alert('Could not send to owner. Check Firebase connection.');
+      const code = (e as { code?: string })?.code;
+      alert(code === 'permission-denied'
+        ? 'Could not send to owner: the database refused the bill (Firestore rules).'
+        : code === 'resource-exhausted'
+          ? 'Could not send to owner: the free daily database limit is used up. It resets every day.'
+          : 'Could not send to owner. Check the internet connection.');
       console.error(e);
     }
   };
@@ -797,7 +1017,8 @@ export default function App() {
     }
 
     // Use per-unit custom rate if defined, otherwise fall back to base price + multiplier
-    const customRate = item.unit_rates?.[finalCartUnit];
+    const dozenOfPieces = isDozenUnit(finalCartUnit) && isPieceUnit(item.unit || '');
+    const customRate = dozenOfPieces ? undefined : Object.entries(item.unit_rates || {}).find(([unit]) => sameUnit(unit, finalCartUnit))?.[1];
     const finalRate = customRate !== undefined ? customRate : (item.price || 0);
     const finalMultiplier = customRate !== undefined ? 1 : finalMult;
 
@@ -808,7 +1029,8 @@ export default function App() {
       isEdit: false,
       index: null,
       cartUnit: finalCartUnit,
-      multiplier: finalMultiplier
+      multiplier: finalMultiplier,
+      nameMr: itemNameFields(item).marathi
     });
     setSuggestions([]);
     setQuery("");
@@ -832,21 +1054,29 @@ export default function App() {
   const handleModalSubmit = () => {
     if (!modalItem) return;
     const { item, qty, rate, isEdit, index, cartUnit, multiplier } = modalItem;
-    const name = formatName((item as any).name_marathi || (item as any).name);
+    // Marathi name edited in this popup: saved to the inventory (and Firestore) and used on the bill.
+    // An emptied box is ignored, so a saved name is never wiped from here.
+    const saved = inventory.find(i => i.id === item.id);
+    const newMr = modalItem.nameMr.trim();
+    const renamed = !!saved && !!newMr && newMr !== itemNameFields(saved).marathi;
+    if (renamed) upsertInventoryItem(withItemNames(saved, { marathi: newMr })).catch(err => console.error("Name save failed:", err));
+    const name = renamed ? formatName(newMr) : formatName((item as any).name_marathi || (item as any).name);
     const calcTotal = qty * rate * multiplier;
 
     if (isEdit && index !== null) {
-      const newCart = [...cart];
-      newCart[index] = { ...newCart[index], qty, rate, total: calcTotal, cartUnit, multiplier };
+      // other lines of the same item take the new name too
+      const newCart = cart.map(c => (renamed && c.id === item.id ? { ...c, name } : c));
+      newCart[index] = { ...newCart[index], name: renamed ? name : newCart[index].name, qty, rate, total: calcTotal, cartUnit, multiplier };
       setCart(newCart);
       speakText(`${name} updated to ${qty} ${cartUnit || "unit"}`);
     } else {
-      setCart([...cart, {
+      setCart([...cart.map(c => (renamed && c.id === item.id ? { ...c, name } : c)), {
         id: item.id,
         name: name,
         unit: item.unit || "unit",
         qty,
         rate,
+        purchase_price: (item as any).purchase_price || 0,
         total: calcTotal,
         cartUnit,
         multiplier
@@ -859,7 +1089,11 @@ export default function App() {
 
   const editCartItem = (index: number) => {
     const item = cart[index];
-    setModalItem({ item, qty: item.qty, rate: item.rate, isEdit: true, index, cartUnit: item.cartUnit || item.unit || "unit", multiplier: item.multiplier || 1 });
+    const saved = inventory.find(i => i.id === item.id);
+    setModalItem({
+      item, qty: item.qty, rate: item.rate, isEdit: true, index, cartUnit: item.cartUnit || item.unit || "unit", multiplier: item.multiplier || 1,
+      nameMr: saved ? itemNameFields(saved).marathi : item.name
+    });
   };
 
   const removeCartItem = (index: number) => {
@@ -940,8 +1174,8 @@ export default function App() {
     if (!quickAddItem) return;
     const name = quickAddItem.name.trim();
     const price = parseFloat(quickAddItem.price);
-    const unit  = quickAddItem.unit.trim() || 'pcs';
-    if (!name)                  { alert('Item name is required.'); return; }
+    const unit = quickAddItem.unit.trim() || 'pcs';
+    if (!name) { alert('Item name is required.'); return; }
     if (isNaN(price) || price <= 0) { alert('Enter a valid sale price.'); return; }
 
     const newItem: InventoryItem = {
@@ -960,11 +1194,15 @@ export default function App() {
     setInventory(newInv);
     setFuse(new Fuse(newInv, fuseOptions));
     await localforage.setItem('custom_inventory', newInv);
-    try { saveInventoryItemToCloud(newItem); } catch (_) {}
+    try { saveInventoryItemToCloud(newItem); } catch (_) { }
 
     setQuickAddItem(null);
     setQuery('');
-    selectItemForModal(newItem);
+    if (activeTab === 'pos') {
+      addItemToPosCart(newItem);
+    } else {
+      selectItemForModal(newItem);
+    }
   };
 
   const getNextBillNumber = async () => {
@@ -973,14 +1211,24 @@ export default function App() {
     const month = (today.getMonth() + 1).toString().padStart(2, '0');
     const dateKey = `${day}${month}`;
     const stored = await localforage.getItem('bill_counter') as { date: string, count: number } | null;
-    
+
     let count = 1;
     if (stored && stored.date === dateKey) {
       count = stored.count + 1;
     }
-    
+
     await localforage.setItem('bill_counter', { date: dateKey, count });
-    return `AA-${day}${month}-${count.toString().padStart(3, '0')}`;
+    // This phone's letter keeps numbers unique when several phones bill on the same day: TK-2810-A001, TK-2810-B001
+    const letter = isFirebaseReady ? await getDeviceLetter() : '';
+    return `${brand.billPrefix}-${day}${month}-${letter}${count.toString().padStart(3, '0')}`;
+  };
+
+  // Stock of the items sold goes down (only items whose stock is being kept, i.e. above 0)
+  const reduceStockFor = (lines: CartItem[]) => {
+    if (!isFirebaseReady) return;
+    reduceStockInCloud(lines
+      .filter(l => (inventory.find(i => i.id === l.id)?.stock_quantity ?? 0) > 0)
+      .map(l => ({ id: l.id, qty: l.qty * (l.multiplier ?? 1) })));
   };
 
   const checkout = async () => {
@@ -988,6 +1236,7 @@ export default function App() {
     try {
       const billNo = await getNextBillNumber();
       const receipt = await saveSale(cart, cartTotal, customerName, customerPhone, billNo);
+      reduceStockFor(cart);
       setLastReceipt(receipt);
       setIsShortBillMode(false);
       setCart([]);
@@ -1006,6 +1255,7 @@ export default function App() {
     try {
       const billNo = await getNextBillNumber();
       const receipt = await saveSale(sbCart, total, customerName, customerPhone, billNo, true);
+      reduceStockFor(sbCart);
       setLastReceipt(receipt);
       setSbCart([]);
       setCustomerName("");
@@ -1047,18 +1297,20 @@ export default function App() {
   };
 
   const generateReceiptText = (r: Receipt) => {
-    let text = `*RAJENDRA GVB*\nFresh Groceries & More\n`;
+    let text = `*${brand.name.toUpperCase()}*\n${brand.tagline ? `${brand.tagline}\n` : ''}`;
     text += `Bill: ${r.receipt_no}\nDate: ${r.date}\n`;
     if (r.customerName) text += `Cust: ${r.customerName}\n`;
     if (r.customerPhone) text += `Ph: ${r.customerPhone}\n`;
     text += `─────────────────\n`;
     r.items.forEach(item => {
-      const unitInfo = item.cartUnit && item.cartUnit !== item.unit ? item.cartUnit : '';
+      const unitInfo = item.cartUnit && !sameUnit(item.cartUnit, item.unit) ? item.cartUnit : '';
       text += `${item.name} x${item.qty}${unitInfo} = ₹${item.total.toFixed(2)}\n`;
     });
     text += `─────────────────\n`;
     text += `*TOTAL: ₹${r.total.toFixed(2)}*\n`;
-    text += `Thank You! Visit Again.`;
+    if (r.payment) text += paymentText(r.payment) + '\n';
+    else if (brand.upiId) text += `Pay by UPI: ${brand.upiId}\n`;
+    text += brand.footer;
     return text;
   };
 
@@ -1069,17 +1321,16 @@ export default function App() {
     const url = phone
       ? `https://wa.me/91${phone}?text=${encodeURIComponent(text)}`
       : `https://wa.me/?text=${encodeURIComponent(text)}`;
-    window.open(url, '_blank');
+    openExternalUrl(url);
   };
 
   const downloadReceiptImage = async () => {
     if (!receiptCardRef.current) return;
     try {
       const canvas = await html2canvas(receiptCardRef.current, { backgroundColor: '#ffffff', scale: 2 });
-      const link = document.createElement('a');
-      link.download = `receipt_${lastReceipt?.receipt_no || 'bill'}.png`;
-      link.href = canvas.toDataURL('image/png');
-      link.click();
+      const blob = await new Promise<Blob | null>(r => canvas.toBlob(r, 'image/png'));
+      if (!blob) throw new Error('empty image');
+      await saveFile(`receipt_${lastReceipt?.receipt_no || 'bill'}.png`, blob);
     } catch (err) {
       console.error('Image download failed', err);
       alert('Could not generate image.');
@@ -1105,20 +1356,19 @@ export default function App() {
 
   const handleBackup = async () => {
     try {
+      const cachedInventory = await localforage.getItem('custom_inventory') as InventoryItem[] | null;
+      const backupInventory = inventory.length > 0 ? inventory : (cachedInventory || []);
       const backupData = {
-        inventory: await localforage.getItem('custom_inventory'),
+        format: 'nexus-pos-backup',
+        version: 2,
+        inventory: backupInventory,
         sales: await localforage.getItem('sales'),
         bill_counter: await localforage.getItem('bill_counter'),
         timestamp: new Date().toISOString()
       };
       const blob = new Blob([JSON.stringify(backupData, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `nexus_pos_backup_${new Date().toISOString().split('T')[0]}.json`;
-      link.click();
-      URL.revokeObjectURL(url);
-      alert("Backup downloaded successfully! Keep this file safe.");
+      const where = await saveFile(`nexus_pos_backup_${new Date().toISOString().split('T')[0]}.json`, blob);
+      alert(where ? `Backup saved to ${where}. Keep this file safe.` : "Backup downloaded successfully! Keep this file safe.");
     } catch (err) {
       console.error(err);
       alert("Backup failed.");
@@ -1128,19 +1378,33 @@ export default function App() {
   const handleRestore = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (!confirm("RESTORE DATA? This will overwrite your current inventory and sales history. Continue?")) return;
+    if (!confirm("RESTORE DATA? This replaces this phone's inventory and sales. If cloud sync is enabled, the restored inventory will replace the shop inventory on all devices. Continue?")) return;
     const reader = new FileReader();
     reader.onload = async (evt) => {
       try {
-        const data = JSON.parse(evt.target?.result as string);
-        if (data.inventory) await localforage.setItem('custom_inventory', data.inventory);
-        if (data.sales) await localforage.setItem('sales', data.sales);
-        if (data.bill_counter) await localforage.setItem('bill_counter', data.bill_counter);
-        alert("System restored successfully! Reloading...");
+        const data = JSON.parse(evt.target?.result as string) as {
+          inventory?: unknown;
+          sales?: unknown;
+          bill_counter?: unknown;
+        };
+        if (!Array.isArray(data.inventory) || !data.inventory.every(item =>
+          item && typeof item === 'object' && typeof (item as InventoryItem).id === 'string' && typeof (item as InventoryItem).name === 'string'
+        )) {
+          throw new Error('This file does not contain a valid Nexus POS inventory backup.');
+        }
+        const restoredInventory = data.inventory as InventoryItem[];
+        await fixImportedImages(restoredInventory);
+
+        // Update the cloud first so its live listener cannot replace the restored local copy on reload.
+        if (isFirebaseReady) await restoreInventoryToCloud(restoredInventory as InventoryItemCloud[]);
+        await localforage.setItem('custom_inventory', restoredInventory);
+        if (Array.isArray(data.sales)) await localforage.setItem('sales', data.sales);
+        if (data.bill_counter && typeof data.bill_counter === 'object') await localforage.setItem('bill_counter', data.bill_counter);
+        alert("Backup restored successfully, including product photos. Reloading...");
         window.location.reload();
       } catch (err) {
         console.error(err);
-        alert("Restore failed. Invalid file.");
+        alert(err instanceof Error ? `Restore failed: ${err.message}` : "Restore failed. Check the backup file and your internet connection, then try again.");
       }
     };
     reader.readAsText(file);
@@ -1321,7 +1585,7 @@ export default function App() {
           const svc = await server.getPrimaryService(p.svc);
           foundChar = await svc.getCharacteristic(p.chr);
           break;
-        } catch (_) {}
+        } catch (_) { }
       }
       if (!foundChar) {
         setBtStatus('error');
@@ -1329,7 +1593,7 @@ export default function App() {
         alert('Connected to device but could not find the printer service.\nMake sure the printer is powered on and in BLE pairing mode.');
         return;
       }
-      btPrinterDevRef.current  = device;
+      btPrinterDevRef.current = device;
       btPrinterCharRef.current = foundChar;
       setBtDeviceName(device.name || 'Bluetooth Printer');
       setBtStatus('connected');
@@ -1345,7 +1609,7 @@ export default function App() {
 
   const disconnectBtPrinter = () => {
     btPrinterDevRef.current?.gatt?.disconnect();
-    btPrinterDevRef.current  = null;
+    btPrinterDevRef.current = null;
     btPrinterCharRef.current = null;
     setBtStatus('idle');
     setBtDeviceName('');
@@ -1392,47 +1656,54 @@ export default function App() {
     console.debug('[btSend] finished');
   };
 
-  const buildEscPos = (r: Receipt, hideRate = false, rasterProvider?: (item: any, index: number) => Uint8Array | null, logoRaster?: Uint8Array): Uint8Array => {
+  const buildEscPos = (r: Receipt, hideRate = false, rasterProvider?: (item: any, index: number) => Uint8Array | null, logoRaster?: Uint8Array,
+    textRaster?: (text: string, px: number, bold: boolean) => Uint8Array, qrRaster?: Uint8Array, itemSepRaster?: Uint8Array): Uint8Array => {
     const W = 48;
     const C1 = hideRate ? 29 : 19;
     const C2 = hideRate ? 10 : 10;
-    const C3 = hideRate ? 0  : 9;
-    const C4 = hideRate ? 9  : 9;
+    const C3 = hideRate ? 0 : 9;
+    const C4 = hideRate ? 9 : 9;
 
     const enc = new TextEncoder();
     const buf: number[] = [];
 
-    const b   = (...n: number[]) => buf.push(...n);
-    const str = (s: string)      => buf.push(...enc.encode(s));
-    const nl  = ()               => b(0x0A);
+    const b = (...n: number[]) => buf.push(...n);
+    const str = (s: string) => buf.push(...enc.encode(s));
+    const nl = () => b(0x0A);
 
     // Pad by code-point count so Devanagari characters are counted as 1 each.
     const pL = (s: string, w: number) => {
       const cp = [...s]; // spread splits into Unicode code points
-      const t  = cp.slice(0, w).join('');
+      const t = cp.slice(0, w).join('');
       return t + ' '.repeat(Math.max(0, w - cp.length));
     };
     const pR = (s: string, w: number) => {
       const cp = [...s];
-      const t  = cp.slice(0, w).join('');
+      const t = cp.slice(0, w).join('');
       return ' '.repeat(Math.max(0, w - cp.length)) + t;
     };
 
     // ── Init ────────────────────────────────────────────────
     b(0x1B, 0x40);        // ESC @   — full printer reset
     b(0x1B, 0x74, 0x52); // ESC t 82 — switch to UTF-8 code table
-                          //   (supported on most modern BLE thermal printers;
-                          //    ignored silently by printers that don't support it)
+    //   (supported on most modern BLE thermal printers;
+    //    ignored silently by printers that don't support it)
 
     // ── Store header (centered, bold, double width+height) ──
     b(0x1B, 0x61, 0x01);  // align centre
     if (logoRaster) { buf.push(...logoRaster); nl(); }
-    b(0x1B, 0x45, 0x01);  // bold on
-    b(0x1D, 0x21, 0x11);  // double width + height
-    str('RAJENDRA GVB'); nl();
-    b(0x1D, 0x21, 0x00);  // normal size
-    b(0x1B, 0x45, 0x00);  // bold off
-    str('Fresh Groceries & More'); nl();
+    // Shop name / tagline: printer font for plain English, otherwise drawn (Marathi etc.)
+    const headerLine = (text: string, big: boolean) => {
+      if (!text) return;
+      if (!isPrinterText(text) && textRaster) { buf.push(...textRaster(text, big ? 34 : 22, big)); return; }
+      if (big) { b(0x1B, 0x45, 0x01); b(0x1D, 0x21, 0x11); }
+      str(big ? text.toUpperCase() : text); nl();
+      if (big) { b(0x1D, 0x21, 0x00); b(0x1B, 0x45, 0x00); }
+    };
+    headerLine(brand.name, true);
+    headerLine(brand.tagline, false);
+    headerLine(brand.address, false);
+    headerLine(brand.phone ? `Ph: ${brand.phone}` : '', false);
 
     // ── Divider ─────────────────────────────────────────────
     b(0x1B, 0x61, 0x00);  // align left
@@ -1443,7 +1714,7 @@ export default function App() {
     str(`Bill No : ${r.receipt_no}`); nl();
     b(0x1B, 0x45, 0x00);  // bold off
     str(`Date    : ${r.date}`); nl();
-    if (r.customerName)  { str(`Customer: ${r.customerName}`);  nl(); }
+    if (r.customerName) { str(`Customer: ${r.customerName}`); nl(); }
     if (r.customerPhone) { str(`Mobile  : ${r.customerPhone}`); nl(); }
     str('-'.repeat(W)); nl();
 
@@ -1460,12 +1731,13 @@ export default function App() {
     // Padding is code-point based: a 4-char Devanagari word counts as 4,
     // so it fills exactly 4 cells on a UTF-8-aware printer — not 12 bytes.
     for (let i = 0; i < r.items.length; i++) {
-      const item     = r.items[i];
-      const unit     = item.cartUnit && item.cartUnit !== item.unit ? item.cartUnit : item.unit;
-      const qtyStr   = `${item.qty}${unit}`;
-      const rateStr  = (item.rate * (item.multiplier || 1)).toFixed(2);
-      const amtStr   = item.total.toFixed(2);
-      const nameCell = pL(`${i + 1}.${item.name}`, C1);
+      const item = r.items[i];
+      const unit = item.cartUnit && !sameUnit(item.cartUnit, item.unit) ? item.cartUnit : item.unit;
+      const qtyStr = `${item.qty}${unit}`;
+      const rateStr = (item.rate * (item.multiplier || 1)).toFixed(2);
+      const amtStr = item.total.toFixed(2);
+      const itemName = item.name_marathi || item.name;
+      const nameCell = pL(`${i + 1}.${itemName}`, C1);
       // If a rasterProvider is supplied and wants to render this item's name
       // as a bitmap (for example, Devanagari glyphs that should be rasterized),
       // ask it for raster bytes. If provided, append the raster and skip the
@@ -1478,6 +1750,9 @@ export default function App() {
           // for the full row including qty/rate/amt). Do not add extra newlines
           // here — the raster height controls vertical advance.
           buf.push(...raster);
+          str('-'.repeat(W - 8)); nl();
+          if (itemSepRaster) buf.push(...itemSepRaster);
+          else { str('-'.repeat(Math.max(16, Math.floor(W * 0.65)))); nl(); }
           continue;
         }
       }
@@ -1486,6 +1761,11 @@ export default function App() {
         ? nameCell + pR(qtyStr, C2) + pR(amtStr, C4)
         : nameCell + pR(qtyStr, C2) + pR(rateStr, C3) + pR(amtStr, C4)
       ); nl();
+      // Short dotted separator under each item, inset from the full-width dividers.
+      str('-'.repeat(W - 8)); nl();
+      // Thin dotted separator under each item matching the display print preview.
+      if (itemSepRaster) buf.push(...itemSepRaster);
+      else { str('-'.repeat(Math.max(16, Math.floor(W * 0.65)))); nl(); }
     }
 
 
@@ -1494,15 +1774,23 @@ export default function App() {
     b(0x1B, 0x45, 0x01);  // bold on
     b(0x1D, 0x21, 0x01);  // double height
     const totalLabel = 'TOTAL';
-    const totalAmt   = `Rs.${r.total.toFixed(2)}`;
+    const totalAmt = `Rs.${r.total.toFixed(2)}`;
     str(pL(totalLabel, W - [...totalAmt].length) + totalAmt); nl();
     b(0x1D, 0x21, 0x00);  // normal
     b(0x1B, 0x45, 0x00);  // bold off
     str('='.repeat(W)); nl();
 
+    // ── UPI QR (shop has a UPI ID) ─────────────────────────────
+    if (qrRaster) {
+      b(0x1B, 0x61, 0x01);
+      str(`Scan to pay Rs.${r.total.toFixed(2)}`); nl();
+      buf.push(...qrRaster); nl();
+    }
+
     // ── Footer ───────────────────────────────────────────────
     b(0x1B, 0x61, 0x01);  // align centre
-    str('Thank You... Visit Again!'); nl(); // em dash U+2014
+    if (!isPrinterText(brand.footer) && textRaster) buf.push(...textRaster(brand.footer, 22, false));
+    else { str(brand.footer.replace(/—/g, '-')); nl(); }
     nl(); nl(); nl();
     b(0x1D, 0x56, 0x41, 0x10); // cut
 
@@ -1559,16 +1847,22 @@ export default function App() {
     return new Uint8Array([
       0x1D, 0x76, 0x30, 0x00,
       bpr & 0xFF, (bpr >> 8) & 0xFF,
-      H & 0xFF,   (H  >> 8) & 0xFF,
+      H & 0xFF, (H >> 8) & 0xFF,
       ...raster,
     ]);
   };
 
   const printReceiptBt = async (receipt: Receipt) => {
+    const ps = loadPrintStyle();
     // When running inside the Android WebView wrapper, hand the raw receipt JSON
     // to the native side so Android Canvas + Noto Devanagari renders the bitmap.
     if ((window as any).AndroidBT) {
-      (window as any).AndroidBT.printBillNative(JSON.stringify(receipt));
+      (window as any).AndroidBT.printBillNative(JSON.stringify({
+        ...receipt,
+        printStyle: ps,
+        shop: { name: brand.name, tagline: brand.tagline, address: brand.address, phone: brand.phone, footer: brand.footer, logo: brand.logo },
+        upiQr: ps.qr.show && brand.upiId ? qrDataUrl(upiLinkFor(receipt), Math.max(150, ps.qr.size)) : '',
+      }));
       return;
     }
 
@@ -1589,11 +1883,12 @@ export default function App() {
     // Pre-render shop logo for BLE receipt header
     let logoRaster: Uint8Array | undefined;
     try {
+      if (!ps.logo.show || !brand.logo) throw new Error('no logo');
       const logoImg = new Image();
-      logoImg.src = '/shop-logo.jpeg';
+      logoImg.src = brand.logo;
       await new Promise<void>((resolve) => { logoImg.onload = () => resolve(); logoImg.onerror = () => resolve(); });
       if (logoImg.naturalWidth > 0) {
-        const logoH = 104;
+        const logoH = Math.round(ps.logo.size * 1.15);
         const logoW = Math.min(240, Math.round(logoImg.naturalWidth * logoH / logoImg.naturalHeight));
         const logoCanvas = document.createElement('canvas');
         logoCanvas.width = logoW; logoCanvas.height = logoH;
@@ -1602,7 +1897,32 @@ export default function App() {
         lctx.drawImage(logoImg, 0, 0, logoW, logoH);
         logoRaster = canvasToEscPosRaster(logoCanvas);
       }
-    } catch (_) {}
+    } catch (_) { }
+
+    // One centred line of text drawn as an image (shop name / tagline / footer in Marathi)
+    const textRaster = (text: string, px: number, bold: boolean): Uint8Array => {
+      const PW = 576;
+      const c = document.createElement('canvas');
+      c.width = PW; c.height = Math.round(px * 1.6);
+      const ctx = c.getContext('2d')!;
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+      ctx.fillStyle = '#000'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.font = `${bold ? 'bold ' : ''}${px}px "Noto Sans Devanagari", sans-serif`;
+      ctx.fillText(text, PW / 2, c.height / 2, PW - 8);
+      return canvasToEscPosRaster(c);
+    };
+
+    // UPI QR centred on the 576-dot paper
+    let qrRaster: Uint8Array | undefined;
+    if (ps.qr.show && brand.upiId) {
+      const qr = qrCanvas(upiLinkFor(receipt), ps.qr.size);
+      const paper = document.createElement('canvas');
+      paper.width = 576; paper.height = qr.height;
+      const pctx = paper.getContext('2d')!;
+      pctx.fillStyle = '#fff'; pctx.fillRect(0, 0, paper.width, paper.height);
+      pctx.drawImage(qr, Math.round((576 - qr.width) / 2), 0);
+      qrRaster = canvasToEscPosRaster(paper);
+    }
 
     // Auto-detect Devanagari text for raster printing, or allow explicit markers.
     const containsDevanagari = (s?: string) => {
@@ -1676,7 +1996,7 @@ export default function App() {
       ctx.font = fontNum; ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'right';
       // strengthen stroke for bold appearance on thermal printers
       ctx.lineWidth = 1.8; ctx.strokeStyle = '#000';
-      const unit = item.cartUnit && item.cartUnit !== item.unit ? item.cartUnit : item.unit;
+      const unit = item.cartUnit && !sameUnit(item.cartUnit, item.unit) ? item.cartUnit : item.unit;
       const qtyStr = `${item.qty}${unit}`;
       const rateStr = (item.rate * (item.multiplier || 1)).toFixed(2);
       const amtStr = item.total.toFixed(2);
@@ -1706,12 +2026,31 @@ export default function App() {
       return canvasToEscPosRaster(canvas);
     };
 
+    // Thin, small-width dotted separator strip between items (matches display print)
+    const dottedLineRaster = (() => {
+      const PW = 576;
+      const H = 10;
+      const c = document.createElement('canvas');
+      c.width = PW; c.height = H;
+      const ctx = c.getContext('2d')!;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, PW, H);
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 5]);
+      ctx.beginPath();
+      ctx.moveTo(12, Math.floor(H / 2));
+      ctx.lineTo(PW - 12, Math.floor(H / 2));
+      ctx.stroke();
+      return canvasToEscPosRaster(c);
+    })();
+
     // If no item or header explicitly requests bitmap printing, use text mode.
     const markerExists = receipt.items.some(it => isBitmapMarker(it.name))
       || isBitmapMarker(receipt.customerName || '');
 
     if (!markerExists) {
-      try { await btSend(buildEscPos(receipt, isShortBillMode, undefined, logoRaster)); }
+      try { await btSend(buildEscPos(receipt, isShortBillMode, undefined, logoRaster, textRaster, qrRaster, dottedLineRaster)); }
       catch (err: any) { alert(`Print failed: ${err.message}`); }
       return;
     }
@@ -1720,7 +2059,7 @@ export default function App() {
     // rasterize only the marked strings.
     try {
       await document.fonts?.ready; // wait for Noto Sans to load if available
-    } catch (_) {}
+    } catch (_) { }
 
     const rasterProvider = (item: any, index: number) => {
       const txt = item?.name || '';
@@ -1733,7 +2072,7 @@ export default function App() {
     };
 
     try {
-      await btSend(buildEscPos(receipt, isShortBillMode, rasterProvider, logoRaster));
+      await btSend(buildEscPos(receipt, isShortBillMode, rasterProvider, logoRaster, textRaster, qrRaster, dottedLineRaster));
     } catch (err: any) {
       alert(`Print failed: ${err.message}`);
     }
@@ -1742,26 +2081,39 @@ export default function App() {
   const cartTotal = cart.reduce((sum, item) => sum + item.total, 0);
   const sbCartTotal = sbCart.reduce((sum, item) => sum + item.total, 0);
 
+  const getCartItemProfit = (c: CartItem): number | null => {
+    const pp = (c.purchase_price && c.purchase_price > 0)
+      ? c.purchase_price
+      : (inventory.find(i => i.id === c.id)?.purchase_price || 0);
+    if (!pp || pp <= 0) return null;
+    return c.total - pp * c.qty * (c.multiplier || 1);
+  };
+
+  const cartNetProfit = cart.reduce((sum, item) => {
+    const p = getCartItemProfit(item);
+    return p !== null ? sum + p : sum;
+  }, 0);
+
   // Stock filtering — substring first, Fuse fuzzy fallback on miss
   const filteredStock = (() => {
     if (!stockQuery) return inventory;
-    const sq  = stockQuery.toLowerCase();
-    const mq  = translateHinglishToMarathi(stockQuery);
-    const nq  = normalizeForSearch(sq);
+    const sq = stockQuery.toLowerCase();
+    const mq = translateHinglishToMarathi(stockQuery);
+    const nq = normalizeForSearch(sq);
     const exact = inventory.filter(i =>
-      (i.search_key   || "").toLowerCase().includes(sq) ||
-      (i.name         || "").toLowerCase().includes(sq) ||
+      (i.search_key || "").toLowerCase().includes(sq) ||
+      (i.name || "").toLowerCase().includes(sq) ||
       (i.name_marathi || "").toLowerCase().includes(sq) ||
-      (i.name_eng     || "").toLowerCase().includes(sq) ||
-      (mq  && mq  !== sq && (i.name_marathi || "").toLowerCase().includes(mq)) ||
-      (nq  && nq  !== sq && (i.name_eng     || "").toLowerCase().includes(nq))
+      (i.name_eng || "").toLowerCase().includes(sq) ||
+      (mq && mq !== sq && (i.name_marathi || "").toLowerCase().includes(mq)) ||
+      (nq && nq !== sq && (i.name_eng || "").toLowerCase().includes(nq))
     );
     if (exact.length > 0) return exact;
     // Nothing found via substring — fall back to Fuse for typo tolerance
     if (!fuse) return [];
     const stockVariants = new Set<string>([stockQuery]);
     if (mq && mq !== stockQuery) stockVariants.add(mq);
-    if (nq && nq !== sq)         stockVariants.add(nq);
+    if (nq && nq !== sq) stockVariants.add(nq);
     const dictHit = HINGLISH_TO_MARATHI[sq];
     if (dictHit) stockVariants.add(dictHit);
     const seen = new Set<string>();
@@ -1788,18 +2140,9 @@ export default function App() {
       const ws = wb.Sheets[wsname];
       const data = XLSX.utils.sheet_to_json(ws);
 
-      const mappedItems: InventoryItem[] = data.map((row: any, i) => ({
-        id: row["SKU_ID"] || row["Item_ID"] || row["id"] || `UPLOAD-${i}`,
-        name: row["Marathi_Name"] || row["Item_Name"] || row["name"] || row["English_Name"] || row["Name"] || `Item ${i}`,
-        name_marathi: row["Marathi_Name"] || row["Item_Name_Marathi"] || row["name_marathi"] || "",
-        name_eng: row["English_Name"] || row["Item_Name_Eng"] || row["name_eng"] || "",
-        search_key: String(row["Search_key"] || row["search_key"] || row["SearchKey"] || "").trim(),
-        unit: row["Weight_Volume"] || row["Unit"] || row["unit"] || "unit",
-        price: Number(row["Selling_Price_INR"] || row["Selling_Price"] || row["price"] || row["Price"] || row["Sale_Rate"] || 0),
-        purchase_price: Number(row["Purchase_Price_INR"] || row["Purchase_Price"] || row["purchase_price"] || row["Purchase_Rate"] || row["Purchase Rate"] || 0),
-        stock_quantity: Number(row["Stock_Quantity"] || row["stock_qty"] || row["Quantity"] || 0),
-      }));
-
+      // All columns of an exported file, including the picture (older files: missing columns stay empty)
+      const mappedItems: InventoryItem[] = (data as Record<string, unknown>[]).map((row, i) => rowToItem(row, i));
+      const pictures = await fixImportedImages(mappedItems as InventoryItemCloud[]);
       const uniqueMap = new Map<string, InventoryItem>();
       mappedItems.forEach(item => {
         const cleanName = formatName(item.name_marathi || item.name_eng || item.name).toLowerCase();
@@ -1818,7 +2161,7 @@ export default function App() {
         setUploadStatus(`⏳ Syncing ${dedupedData.length} items to Firestore...`);
         try {
           await bulkSaveInventoryToFirestore(dedupedData);
-          setUploadStatus(`✅ ${dedupedData.length} items synced! All devices updated in real-time.`);
+          setUploadStatus(`✅ ${dedupedData.length} items synced${pictures ? ` (${pictures} with pictures)` : ""}! All devices updated in real-time.`);
           setTimeout(() => setUploadStatus(""), 5000);
         } catch (err) {
           console.error("Firestore sync failed:", err);
@@ -1826,7 +2169,7 @@ export default function App() {
           setTimeout(() => setUploadStatus(""), 5000);
         }
       } else {
-        setUploadStatus(`✅ ${dedupedData.length} items loaded (offline mode).`);
+        setUploadStatus(`✅ ${dedupedData.length} items loaded${pictures ? ` (${pictures} with pictures)` : ""} (offline mode).`);
         setTimeout(() => setUploadStatus(""), 4000);
       }
     };
@@ -1837,19 +2180,7 @@ export default function App() {
     if (!xlsxFileHandleRef.current) return;
     try {
       const XLSX = await import("xlsx");
-      const mappedData = inv.map(i => ({
-        SKU_ID: i.id,
-        Marathi_Name: i.name_marathi || i.name,
-        English_Name: i.name_eng || "",
-        Weight_Volume: i.unit,
-        Selling_Price_INR: i.price,
-        Purchase_Price_INR: i.purchase_price || 0,
-        Stock_Quantity: i.stock_quantity ?? i.stock_qty ?? 0,
-      }));
-      const ws = XLSX.utils.json_to_sheet(mappedData);
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, "Inventory");
-      const wbout: ArrayBuffer = XLSX.write(wb, { bookType: "xlsx", type: "array" });
+      const wbout = inventoryToXlsx(XLSX, inv as InventoryItemCloud[]);
       const writable = await xlsxFileHandleRef.current.createWritable();
       await writable.write(new Blob([wbout], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
       await writable.close();
@@ -1893,44 +2224,16 @@ export default function App() {
     }
   };
 
-  const renderInventoryCard = (s: InventoryItem) => {
-    const mrp = s.purchase_price || 0;
-    const price = s.price || 0;
-    const stock = s.stock_quantity ?? s.stock_qty ?? 0;
-    const hasDiscount = price > 0 && mrp > 0 && price < mrp;
-    const isLowStock = stock < 10;
-    const marathiName = s.name_marathi || s.name;
-    const engName = formatName(s.name_eng || "");
-    const isFav = favoriteIds.has(s.id);
-    return (
-      <div key={s.id} className="kirana-card" onClick={() => setInventoryEditItem(s)}>
-        <div
-          onClick={(e) => { e.stopPropagation(); toggleFavorite(s.id); }}
-          style={{ fontSize: '1.3rem', cursor: 'pointer', color: isFav ? '#F59E0B' : '#D1D5DB', alignSelf: 'flex-start', lineHeight: 1, flexShrink: 0, userSelect: 'none' }}
-        >
-          {isFav ? '★' : '☆'}
-        </div>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontWeight: 'bold', fontSize: '1.12rem', fontFamily: '"Noto Sans Devanagari", sans-serif', lineHeight: 1.3, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: '#1C1917' }}>{marathiName}</div>
-          {engName && <div style={{ fontSize: '0.82rem', color: '#57534E', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{engName}</div>}
-          {s.brand && <div style={{ color: '#0a3d62', fontWeight: 'bold', fontSize: '0.88rem' }}>{s.brand}</div>}
-          <div style={{ color: '#9ca3af', fontSize: '0.68rem', marginTop: '1px' }}>({s.unit}) · {s.id}</div>
-        </div>
-        <div className="kirana-vals">
-          <div style={{ fontWeight: 'bold', color: '#DC2626', fontSize: '0.88rem', textDecoration: hasDiscount ? 'line-through' : 'none' }}>
-            {mrp ? `₹${mrp}` : '—'}
-          </div>
-          <div style={{ fontWeight: 'bold', color: '#16A34A', fontSize: '0.9rem' }}>
-            ₹{price}
-          </div>
-          <div style={{ fontWeight: 'bold', color: isLowStock ? '#DC2626' : '#9CA3AF', fontSize: '0.88rem' }}>
-            {stock}
-            {isLowStock && <div style={{ fontSize: '0.6rem', color: '#DC2626' }}>⚠ कमी</div>}
-          </div>
-        </div>
-      </div>
-    );
-  };
+  const renderInventoryCard = (s: InventoryItem) => (
+    <InventoryTile
+      key={s.id}
+      item={s}
+      isFav={favoriteIds.has(s.id)}
+      onOpen={() => setInventoryEditItem(s)}
+      onToggleFav={() => toggleFavorite(s.id)}
+      onDelete={() => deleteInventoryItem(s)}
+    />
+  );
 
   return (
     <>
@@ -1952,7 +2255,7 @@ export default function App() {
         .sidebar-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.45); z-index: 1100; }
         .sidebar-overlay.open { display: block; }
 
-        .main-content { margin-left: 250px; padding: 25px; transition: 0.3s; }
+        .main-content { margin-left: 0; padding: 25px; transition: 0.3s; }
         .card { border-radius: 15px; border: none; box-shadow: 0 4px 12px rgba(0,0,0,0.05); background: white; margin-bottom: 15px; padding: 1rem; }
 
         .billing-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem; gap: 10px; flex-wrap: wrap; }
@@ -2001,8 +2304,8 @@ export default function App() {
             /* Hamburger button visible on mobile */
             .hamburger-btn { display: flex; }
 
-            /* Main content: full width, breathing room below hamburger */
-            .main-content { margin-left: 0; width: 100%; padding: 62px 12px 28px; }
+            /* Main content: full width */
+            .main-content { margin-left: 0; width: 100%; padding: 12px 12px 28px; }
 
             /* Billing header */
             .billing-header { margin-bottom: 0.75rem; }
@@ -2031,20 +2334,12 @@ export default function App() {
             .mobile-cart-card { display: block; }
             .desktop-cart-table { display: none; }
 
-            /* Kirana inventory columns — narrower so they fit on 360 px screens */
-            .kirana-vals { grid-template-columns: 58px 62px 52px; }
-            .kirana-col-header { grid-template-columns: 58px 62px 52px; }
-
             .reports-profit { font-size: 2.5rem; }
 
             .modal-overlay { padding: 10px; }
         }
 
-        .kirana-card { background: white; border-radius: 12px; border: 1px solid #E7E5E4; box-shadow: 0 2px 8px rgba(0,0,0,0.04); margin-bottom: 8px; display: flex; align-items: center; padding: 10px 14px; gap: 10px; cursor: pointer; }
-        .kirana-card:hover { background: #fafafa; }
-        .kirana-col-header { display: grid; grid-template-columns: 75px 75px 75px; text-align: center; flex-shrink: 0; }
-        .kirana-vals { display: grid; grid-template-columns: 75px 75px 75px; text-align: center; flex-shrink: 0; }
-        .kirana-discount-badge { background: #16A34A; color: white; font-size: 0.6rem; font-weight: bold; padding: 1px 5px; border-radius: 999px; }
+        ${INVENTORY_TILE_CSS}
         .kirana-empty { text-align: center; margin-top: 3rem; font-family: "Noto Sans Devanagari", sans-serif; color: #78716C; }
 
         #printReceiptArea { display: none; }
@@ -2065,7 +2360,7 @@ export default function App() {
                 line-height: 1.35;
             }
             #printReceiptArea * { visibility: visible !important; }
-            .rp-store-name { font-size: 14pt; font-weight: bold; text-align: center; letter-spacing: 1px; display: flex; align-items: center; justify-content: center; gap: 4px; }
+            .rp-store-name { font-size: 14pt; font-weight: bold; text-align: center; letter-spacing: 1px; display: flex; align-items: center; justify-content: center; gap: 4px; font-family: "Noto Sans Devanagari", 'Courier New', Courier, monospace; }
             .rp-logo { height: 14pt; width: auto; }
             .rp-sub { font-size: 8pt; text-align: center; }
             .rp-center { text-align: center; }
@@ -2075,7 +2370,10 @@ export default function App() {
             .receipt-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
             .receipt-table thead tr { border-bottom: 1px solid #000; }
             .receipt-table th { font-size: 8pt; font-weight: bold; padding: 1.5mm 1mm; text-transform: uppercase; }
-            .receipt-table td { font-size: 8.5pt; padding: 1.5mm 1mm; border-bottom: 1px dashed #bbb; vertical-align: top; word-break: break-word; }
+            .receipt-table td { font-size: 8.5pt; padding: 1.5mm 1mm; vertical-align: top; word-break: break-word; }
+            .receipt-table .receipt-item-name { font-family: "Noto Sans Devanagari", 'Courier New', Courier, monospace; }
+            .receipt-table .receipt-item-divider td { padding: 0; border: 0; }
+            .receipt-table .receipt-item-divider hr { width: 88%; border: 0; border-top: 1px dotted #999; margin: 0.5mm auto; }
             .receipt-table .col-item  { width: 44%; text-align: left; }
             .receipt-table .col-qty   { width: 14%; text-align: center; }
             .receipt-table .col-rate  { width: 20%; text-align: right; }
@@ -2086,76 +2384,155 @@ export default function App() {
             .rp-total-row { display: flex; justify-content: space-between; font-size: 11pt; font-weight: bold; padding: 1.5mm 0; letter-spacing: 0.5px; }
             .rp-items-count { font-size: 7.5pt; text-align: right; color: #333; }
             .rp-footer { font-size: 7.5pt; text-align: center; margin-top: 3mm; }
+            .rp-qr { text-align: center; margin-top: 2mm; font-size: 7.5pt; font-weight: bold; }
+            .rp-qr img { width: 30mm; height: 30mm; image-rendering: pixelated; }
             @page { size: 80mm auto; margin: 0; }
         }
         @keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.5; } 100% { opacity: 1; } }
       `}} />
 
-      {/* Hamburger button — mobile only */}
-      <button className="hamburger-btn" onClick={() => setSidebarOpen(o => !o)} aria-label="Menu">
-        <span /><span /><span />
-      </button>
-
-      {/* Backdrop — closes sidebar when tapped outside */}
-      <div className={`sidebar-overlay${sidebarOpen ? ' open' : ''}`} onClick={() => setSidebarOpen(false)} />
-
-      {/* Sidebar */}
-      <div className={`sidebar${sidebarOpen ? ' open' : ''}`}>
-        <div style={{ padding: '1.2rem 1.5rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <h3 style={{ fontWeight: 'bold', margin: 0, fontSize: '1.1rem' }}>Rajendra GVB</h3>
-          {/* Close button — mobile only, hidden on desktop via CSS would need extra class; simple X works everywhere */}
-          <button onClick={() => setSidebarOpen(false)} style={{ background: 'transparent', border: 'none', color: 'white', fontSize: '1.3rem', cursor: 'pointer', lineHeight: 1, padding: 4 }}>✕</button>
-        </div>
-        <div style={{ display: 'flex', flexDirection: 'column', flex: 1 }}>
-          {(['billing','shortbilling','inventory','reports','customers','receipts','printer'] as const).map(tab => {
-            const labels: Record<string, string> = {
-              billing: '📝 BILLING', shortbilling: '📋 SHORT BILL', inventory: '📦 INVENTORY', reports: '📊 REPORTS',
-              customers: '👥 CUSTOMERS', receipts: '🧾 RECEIPTS', printer: '🖨️ PRINTER SETUP',
-            };
-            return (
-              <a key={tab} className={`nav-link ${activeTab === tab ? 'active' : ''}`}
-                onClick={() => { setActiveTab(tab); setSidebarOpen(false); }}
-                style={{ opacity: activeTab === tab ? 1 : 0.75, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <span>{labels[tab]}</span>
-                {tab === 'printer' && (
-                  <span style={{
-                    width: 9, height: 9, borderRadius: '50%', flexShrink: 0,
-                    background: btStatus === 'connected' ? '#4ade80' : btStatus === 'connecting' ? '#fbbf24' : '#6b7280',
-                    boxShadow: btStatus === 'connected' ? '0 0 6px #4ade80' : 'none',
-                  }} />
-                )}
-              </a>
-            );
-          })}
-        </div>
-        {cart.length > 0 && (
-          <div style={{ padding: '12px 16px', borderTop: '1px solid rgba(255,255,255,0.15)', borderBottom: '1px solid rgba(255,255,255,0.15)' }}>
-            <div style={{ fontSize: '0.68rem', opacity: 0.65, letterSpacing: '0.06em', marginBottom: 3 }}>CURRENT BILL</div>
-            <div style={{ fontSize: '1.6rem', fontWeight: 900, lineHeight: 1.1 }}>₹{cartTotal.toFixed(2)}</div>
-            <div style={{ fontSize: '0.75rem', opacity: 0.7, marginTop: 2 }}>{cart.length} item{cart.length !== 1 ? 's' : ''}</div>
-          </div>
-        )}
-        {user && (
-          <div style={{ padding: '1rem', borderTop: '1px solid rgba(255,255,255,0.15)' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '10px' }}>
-              <img src={user.picture} alt="" style={{ width: 34, height: 34, borderRadius: '50%', flexShrink: 0 }} />
-              <div style={{ overflow: 'hidden' }}>
-                <div style={{ fontSize: '0.85rem', fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{user.name}</div>
-                <div style={{ fontSize: '0.7rem', opacity: 0.65, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{user.email}</div>
-              </div>
-            </div>
+      <div className="main-content">
+        {activeTab !== 'pos' && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
             <button
-              onClick={logout}
-              style={{ width: '100%', background: 'rgba(255,255,255,0.12)', color: 'white', border: '1px solid rgba(255,255,255,0.25)', borderRadius: '8px', padding: '8px', fontSize: '0.85rem', cursor: 'pointer', fontWeight: 600 }}
+              type="button"
+              onClick={() => setActiveTab('pos')}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '8px 14px',
+                borderRadius: 9999,
+                border: '1px solid #CBD5E1',
+                background: '#FFFFFF',
+                color: '#0F256E',
+                fontWeight: 700,
+                fontSize: '0.88rem',
+                cursor: 'pointer',
+                boxShadow: '0 2px 6px rgba(15, 23, 42, 0.06)',
+              }}
             >
-              Sign Out
+              ← Back to POS
             </button>
           </div>
         )}
-      </div>
+        {activeTab === 'pos' && (
+          <PosTab
+            inventory={inventory}
+            fuse={fuse}
+            brandIndex={brandIndex}
+            brand={brand}
+            user={user}
+            favoriteIds={favoriteIds}
+            cart={posCart}
+            setCart={setPosCart}
+            onScanBarcode={() => startBarcodeScan('pos')}
+            onScanInventoryBarcode={() => startBarcodeScan('inventory')}
+            onOpenQuickAdd={(prefill) => openNewInventoryModal({ name: prefill.name, unit: prefill.unit || 'pcs', barcode: prefill.barcode, billAfter: 'pos' })}
+            onUpdateItemImage={(item, imageDataUrl) => {
+              const existing = inventory.find(i => i.id === item.id);
+              if (existing) {
+                void upsertInventoryItem(withImage(existing, imageDataUrl));
+              }
+            }}
+            onAddInventoryItem={() => openNewInventoryModal({ unit: 'kg', billAfter: false })}
+            onEditInventoryItem={(item) => {
+              const full = inventory.find(i => i.id === item.id);
+              if (full) {
+                setBillAfterInventorySave(false);
+                setInventoryEditError('');
+                setPendingBillItem(null);
+                setInventoryEditItem(full);
+              }
+            }}
+            onToggleFavorite={toggleFavorite}
+            onDeleteInventoryItem={(item) => {
+              const full = inventory.find(i => i.id === item.id);
+              if (full) void deleteInventoryItem(full);
+            }}
+            onImportExcel={handleOpenXlsxWithHandle}
+            onExportExcel={exportInventoryToExcel}
+            uploadStatus={uploadStatus}
+            xlsxFileName={xlsxFileName}
+            onSwitchTab={(t) => setActiveTab(t)}
+            onUpdateBrand={async (updates) => {
+              if (!shop) return;
+              await writeOrQueue(updateShop(shop.id, {
+                name: updates.name ?? brand.name,
+                tagline: updates.tagline ?? brand.tagline,
+                address: updates.address ?? brand.address,
+                phone: updates.phone ?? brand.phone,
+                whatsapp: updates.whatsapp ?? brand.whatsapp,
+                billPrefix: updates.billPrefix ?? brand.billPrefix,
+                receiptFooter: updates.footer ?? brand.footer,
+                upiId: updates.upiId ?? brand.upiId,
+                logo: updates.logo ?? brand.logo,
+              }));
+              await refreshShop();
+            }}
+            onCheckoutBill={async (items, total, cName, cPhone, payment) => {
+              const billNo = await getNextBillNumber();
+              const receipt = await saveSale(items, total, cName, cPhone, billNo, false, payment);
+              reduceStockFor(items);
+              setLastReceipt(receipt);
+              setIsShortBillMode(false);
+              return receipt;
+            }}
+            onPrintBt={(receipt) => {
+              setLastReceipt(receipt);
+              setIsShortBillMode(false);
+              if ((window as any).AndroidBT || btPrinterCharRef.current) {
+                void printReceiptBt(receipt);
+              } else {
+                setTimeout(() => window.print(), 200);
+              }
+            }}
+            onShareWhatsApp={(receipt) => {
+              const text = generateReceiptText(receipt);
+              const phone = receipt.customerPhone ? receipt.customerPhone.replace(/\D/g, '') : '';
+              const url = phone
+                ? `https://wa.me/91${phone}?text=${encodeURIComponent(text)}`
+                : `https://wa.me/?text=${encodeURIComponent(text)}`;
+              openExternalUrl(url);
+            }}
+            onConnectBt={connectBtPrinter}
+            onDisconnectBt={disconnectBtPrinter}
+            onBackupData={handleBackup}
+            onRestoreData={handleRestore}
+            isFirebaseReady={isFirebaseReady}
+            cloudBills={cloudBills}
+            cloudBusy={cloudBusy}
+            cloudMsg={cloudMsg}
+            onBackupCloud={async () => {
+              setCloudBusy(true);
+              setCloudMsg('');
+              await backupSalesToCloud();
+              await refreshCloudBills();
+              setCloudBusy(false);
+            }}
+            onRestoreCloud={async () => {
+              setCloudBusy(true);
+              setCloudMsg('⏳ Getting bills from the cloud…');
+              try {
+                const added = await restoreSalesFromCloud();
+                setCloudMsg(added ? `✅ ${added} bills restored to this phone.` : '✅ This phone already has every bill.');
+                getSalesHistory().then((sales: Receipt[]) => setAllSales(sales));
+              } catch (err) {
+                console.error(err);
+                setCloudMsg('⚠️ Could not reach the cloud. Check the internet and try again.');
+              }
+              await refreshCloudBills();
+              setCloudBusy(false);
+            }}
+            onLogout={logout}
+            lastReceipt={lastReceipt}
+            btConnected={Boolean((window as any).AndroidBT) || btStatus === 'connected'}
+            btStatus={btStatus}
+            btDeviceName={btDeviceName}
+            toastMessage={posToast}
+          />
+        )}
 
-
-      <div className="main-content">
         {activeTab === 'billing' && (
           <div>
             <div className="billing-header">
@@ -2235,7 +2612,7 @@ export default function App() {
               <div className="search-container">
                 <div className="search-inner-row">
                   <div
-                    onClick={() => setIsScanning(true)}
+                    onClick={() => startBarcodeScan('billing')}
                     title="Open Camera Scanner"
                     className="scan-btn"
                   >
@@ -2250,7 +2627,7 @@ export default function App() {
                     onKeyDown={(e) => {
                       if (e.key === 'ArrowDown') {
                         e.preventDefault();
-                        setSelectedSuggestionIndex(prev => 
+                        setSelectedSuggestionIndex(prev =>
                           prev < suggestions.length - 1 ? prev + 1 : prev
                         );
                       } else if (e.key === 'ArrowUp') {
@@ -2262,8 +2639,8 @@ export default function App() {
                           setQuery("");
                         } else if (suggestions.length > 0) {
                           const q = query.trim().toLowerCase();
-                          const match = suggestions.find(s => 
-                            s.id.toLowerCase() === q || 
+                          const match = suggestions.find(s =>
+                            s.id.toLowerCase() === q ||
                             s.name.toLowerCase() === q ||
                             (s.search_key && s.search_key.toLowerCase() === q)
                           );
@@ -2291,12 +2668,6 @@ export default function App() {
                     }}
                     autoComplete="off"
                   />
-                  <button
-                    onClick={() => setImeEnabled(!imeEnabled)}
-                    className="ime-btn"
-                    style={{ background: imeEnabled ? '#28a745' : '#ccc' }}>
-                    {imeEnabled ? "अ" : "A"}
-                  </button>
                   <button className={`mic-btn ${isDictating ? 'mic-active' : ''}`} onClick={handleVoiceSearch}>🎙️</button>
                 </div>
                 {suggestions.length > 0 && (
@@ -2308,8 +2679,11 @@ export default function App() {
                         onClick={() => selectItemForModal(s)}
                         onMouseEnter={() => setSelectedSuggestionIndex(idx)}
                       >
-                        <span><b>{formatName(s.name_marathi || s.name_eng || s.name).toUpperCase()}</b> <small style={{ color: '#6c757d' }}>({s.unit || 'unit'})</small>{s.brand && <small style={{ color: '#0a3d62', fontWeight: 600, marginLeft: '5px' }}>({s.brand})</small>}</span>
-                        <span>₹{Number(s.price || 0).toFixed(2)}</span>
+                        <span style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                          <ItemThumb item={s} />
+                          <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}><b>{formatName(s.name_marathi || s.name_eng || s.name).toUpperCase()}</b> <small style={{ color: '#6c757d' }}>({s.unit || 'unit'})</small>{s.brand && <small style={{ color: '#0a3d62', fontWeight: 600, marginLeft: '5px' }}>({s.brand})</small>}</span>
+                        </span>
+                        <span style={{ flexShrink: 0, marginLeft: 8 }}>₹{Number(s.price || 0).toFixed(2)}</span>
                       </div>
                     ))}
                     {/* Quick-add at bottom of results */}
@@ -2338,7 +2712,12 @@ export default function App() {
             </div>
 
             <div className="total-bar shadow-lg">
-              <h3 style={{ margin: 0, fontWeight: 'bold' }}>TOTAL: ₹{cartTotal.toFixed(3)}</h3>
+              <div>
+                <h3 style={{ margin: 0, fontWeight: 'bold' }}>TOTAL: ₹{cartTotal.toFixed(3)}</h3>
+                <div style={{ fontSize: '0.72rem', color: '#fca5a5', fontWeight: 700, marginTop: 2 }}>
+                  Net Profit: ₹{cartNetProfit.toFixed(2)}
+                </div>
+              </div>
               <button className="checkout-btn" onClick={checkout}>CHECKOUT ➤</button>
             </div>
 
@@ -2356,17 +2735,27 @@ export default function App() {
                     </tr>
                   </thead>
                   <tbody>
-                    {cart.map((c, i) => (
-                      <tr key={i}>
-                        <td style={{ fontWeight: 'bold', cursor: 'pointer', color: '#0a3d62' }} onClick={() => editCartItem(i)}>{c.name.toUpperCase()} <small style={{ color: '#6c757d' }}>({c.unit})</small></td>
-                        <td style={{ textAlign: 'center' }}>{c.qty} {c.cartUnit && c.cartUnit !== c.unit ? c.cartUnit : ""}</td>
-                        <td style={{ textAlign: 'center' }}>₹{(c.rate * (c.multiplier || 1)).toFixed(3)}</td>
-                        <td style={{ textAlign: 'center', fontWeight: 'bold', color: '#0d6efd' }}>₹{c.total.toFixed(3)}</td>
-                        <td style={{ textAlign: 'center' }}>
-                          <button className="btn-action danger" onClick={() => removeCartItem(i)}>✕</button>
-                        </td>
-                      </tr>
-                    ))}
+                    {cart.map((c, i) => {
+                      const itemProfit = getCartItemProfit(c);
+                      return (
+                        <tr key={i}>
+                          <td style={{ fontWeight: 'bold', cursor: 'pointer', color: '#0a3d62' }} onClick={() => editCartItem(i)}>
+                            <div>{c.name.toUpperCase()} <small style={{ color: '#6c757d' }}>({c.unit})</small></div>
+                            {itemProfit !== null && (
+                              <div style={{ fontSize: '0.68rem', color: '#DC2626', fontWeight: 600, marginTop: 1 }}>
+                                Profit: ₹{itemProfit.toFixed(2)}
+                              </div>
+                            )}
+                          </td>
+                          <td style={{ textAlign: 'center' }}>{c.qty} {c.cartUnit && !sameUnit(c.cartUnit, c.unit) ? c.cartUnit : ""}</td>
+                          <td style={{ textAlign: 'center' }}>₹{(c.rate * (c.multiplier || 1)).toFixed(3)}</td>
+                          <td style={{ textAlign: 'center', fontWeight: 'bold', color: '#0d6efd' }}>₹{c.total.toFixed(3)}</td>
+                          <td style={{ textAlign: 'center' }}>
+                            <button className="btn-action danger" onClick={() => removeCartItem(i)}>✕</button>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -2374,26 +2763,34 @@ export default function App() {
 
             {/* Mobile: Card view */}
             <div className="mobile-cart-card">
-              {cart.map((c, i) => (
-                <div key={i} className="card" style={{ padding: '14px', marginBottom: '8px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
-                    <div style={{ flex: 1, cursor: 'pointer', minWidth: 0 }} onClick={() => editCartItem(i)}>
-                      <div style={{ fontWeight: 'bold', fontSize: '1rem', color: '#0a3d62', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                        {c.name.toUpperCase()} <small style={{ color: '#6c757d', fontWeight: 'normal' }}>({c.unit})</small>
+              {cart.map((c, i) => {
+                const itemProfit = getCartItemProfit(c);
+                return (
+                  <div key={i} className="card" style={{ padding: '14px', marginBottom: '8px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+                      <div style={{ flex: 1, cursor: 'pointer', minWidth: 0 }} onClick={() => editCartItem(i)}>
+                        <div style={{ fontWeight: 'bold', fontSize: '1rem', color: '#0a3d62', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {c.name.toUpperCase()} <small style={{ color: '#6c757d', fontWeight: 'normal' }}>({c.unit})</small>
+                        </div>
+                        {itemProfit !== null && (
+                          <div style={{ fontSize: '0.68rem', color: '#DC2626', fontWeight: 600, marginTop: 1 }}>
+                            Profit: ₹{itemProfit.toFixed(2)}
+                          </div>
+                        )}
+                        <div style={{ display: 'flex', gap: '12px', marginTop: '5px', fontSize: '0.88rem', color: '#555', flexWrap: 'wrap' }}>
+                          <span>Qty: <b>{c.qty}{c.cartUnit && !sameUnit(c.cartUnit, c.unit) ? ` ${c.cartUnit}` : ""}</b></span>
+                          <span>Rate: <b>₹{(c.rate * (c.multiplier || 1)).toFixed(2)}</b></span>
+                        </div>
+                        <div style={{ fontSize: '0.7rem', color: '#9ca3af', marginTop: 3 }}>✏ tap to edit</div>
                       </div>
-                      <div style={{ display: 'flex', gap: '12px', marginTop: '5px', fontSize: '0.88rem', color: '#555', flexWrap: 'wrap' }}>
-                        <span>Qty: <b>{c.qty}{c.cartUnit && c.cartUnit !== c.unit ? ` ${c.cartUnit}` : ""}</b></span>
-                        <span>Rate: <b>₹{(c.rate * (c.multiplier || 1)).toFixed(2)}</b></span>
+                      <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                        <div style={{ fontWeight: 'bold', color: '#0d6efd', fontSize: '1.15rem', marginBottom: 6 }}>₹{c.total.toFixed(2)}</div>
+                        <button className="btn-action danger" onClick={() => removeCartItem(i)} style={{ padding: '8px 14px', fontSize: '0.9rem', borderRadius: 6 }}>✕</button>
                       </div>
-                      <div style={{ fontSize: '0.7rem', color: '#9ca3af', marginTop: 3 }}>✏ tap to edit</div>
-                    </div>
-                    <div style={{ textAlign: 'right', flexShrink: 0 }}>
-                      <div style={{ fontWeight: 'bold', color: '#0d6efd', fontSize: '1.15rem', marginBottom: 6 }}>₹{c.total.toFixed(2)}</div>
-                      <button className="btn-action danger" onClick={() => removeCartItem(i)} style={{ padding: '8px 14px', fontSize: '0.9rem', borderRadius: 6 }}>✕</button>
                     </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}
@@ -2550,10 +2947,19 @@ export default function App() {
                   {uploadStatus}
                 </div>
               )}
-              <div style={{ display: 'flex', gap: '10px' }}>
+              <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+                <button
+                  type="button"
+                  onClick={() => startBarcodeScan('inventory')}
+                  title="Scan barcode to find or add an inventory item"
+                  aria-label="Scan barcode to find or add an inventory item"
+                  style={{ height: 48, minWidth: 48, padding: '0 12px', borderRadius: '8px', border: 'none', background: '#e7f1ff', color: '#0d6efd', fontSize: '1.25rem', cursor: 'pointer', flexShrink: 0 }}
+                >
+                  📷
+                </button>
                 <input
                   type="text"
-                  style={{ flexGrow: 1, padding: '10px', borderRadius: '5px', border: '1px solid #ccc' }}
+                  style={{ flexGrow: 1, minWidth: 0, height: 48, padding: '10px', borderRadius: '5px', border: '1px solid #ccc' }}
                   placeholder="Eng -> मराठी Stock Search..."
                   value={stockQuery}
                   onChange={(e) => {
@@ -2567,36 +2973,22 @@ export default function App() {
                     }
                   }}
                 />
-                <button
-                  onClick={() => setImeEnabled(!imeEnabled)}
-                  style={{ background: imeEnabled ? '#28a745' : '#ccc', color: 'white', padding: '0 15px', borderRadius: '5px', border: 'none', fontWeight: 'bold', cursor: 'pointer', minWidth: '50px' }}>
-                  {imeEnabled ? "अ" : "A"}
-                </button>
               </div>
             </div>
             <div>
-              {/* Column header */}
-              <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '2px 14px 6px 0' }}>
-                <div className="kirana-col-header">
-                  <span style={{ color: '#DC2626', fontWeight: 'bold', fontSize: '0.68rem', textTransform: 'uppercase', letterSpacing: '0.03em' }}>Purchase</span>
-                  <span style={{ color: '#16A34A', fontWeight: 'bold', fontSize: '0.68rem', textTransform: 'uppercase', letterSpacing: '0.03em' }}>Sale</span>
-                  <span style={{ color: '#9CA3AF', fontWeight: 'bold', fontSize: '0.68rem', textTransform: 'uppercase', letterSpacing: '0.03em' }}>Stock</span>
-                </div>
-              </div>
-
               {/* Favourites section */}
               {favFilteredStock.length > 0 && (
                 <div>
-                  <div style={{ fontSize: '0.72rem', fontWeight: 'bold', color: '#F59E0B', padding: '2px 4px 6px', display: 'flex', alignItems: 'center', gap: '4px', letterSpacing: '0.04em' }}>
+                  <div style={{ fontSize: '0.72rem', fontWeight: 'bold', color: '#0d6efd', padding: '2px 4px 6px', display: 'flex', alignItems: 'center', gap: '4px', letterSpacing: '0.04em' }}>
                     ★ FAVOURITES
                   </div>
-                  {favFilteredStock.map(s => renderInventoryCard(s))}
+                  <div className="inv-grid">{favFilteredStock.map(s => renderInventoryCard(s))}</div>
                   <div style={{ borderBottom: '2px dashed #E7E5E4', margin: '4px 0 12px' }} />
                 </div>
               )}
 
               {/* Regular items */}
-              {pagedStock.map(s => renderInventoryCard(s))}
+              <div className="inv-grid">{pagedStock.map(s => renderInventoryCard(s))}</div>
             </div>
 
             {/* Pagination Controls */}
@@ -2620,6 +3012,13 @@ export default function App() {
                 पुढे →
               </button>
             </div>
+          </div>
+        )}
+
+        {activeTab === 'khata' && (
+          <div>
+            <h2 style={{ fontWeight: 'bold', marginBottom: '1rem' }}>📒 Udhaar (Khata)</h2>
+            <KhataPanel />
           </div>
         )}
 
@@ -2692,8 +3091,8 @@ export default function App() {
               /* ── Receipt detail view ── */
               <div className="card" style={{ padding: '16px' }}>
                 <div style={{ textAlign: 'center', borderBottom: '2px solid #000', paddingBottom: '10px', marginBottom: '10px' }}>
-                  <div style={{ fontWeight: 'bold', fontSize: '1.15rem' }}>RAJENDRA GVB</div>
-                  <div style={{ fontSize: '0.75rem', color: '#555' }}>Fresh Groceries & More</div>
+                  <div style={{ fontWeight: 'bold', fontSize: '1.15rem' }}>{brand.name.toUpperCase()}</div>
+                  {brand.tagline && <div style={{ fontSize: '0.75rem', color: '#555' }}>{brand.tagline}</div>}
                   <div style={{ fontWeight: 'bold', marginTop: '6px' }}>BILL: {viewingReceipt.receipt_no}</div>
                   <div style={{ fontSize: '0.78rem', color: '#666' }}>{viewingReceipt.date}</div>
                   {(viewingReceipt.customerName || viewingReceipt.customerPhone) && (
@@ -2716,7 +3115,7 @@ export default function App() {
                     {viewingReceipt.items.map((item, idx) => (
                       <tr key={idx} style={{ borderBottom: '1px solid #f0f0f0' }}>
                         <td style={{ padding: '6px 4px', fontWeight: '500' }}>{item.name}</td>
-                        <td style={{ textAlign: 'center', padding: '6px 4px' }}>{item.qty}{item.cartUnit && item.cartUnit !== item.unit ? item.cartUnit : ''}</td>
+                        <td style={{ textAlign: 'center', padding: '6px 4px' }}>{item.qty}{item.cartUnit && !sameUnit(item.cartUnit, item.unit) ? item.cartUnit : ''}</td>
                         {!viewingReceipt.isShortBill && <td style={{ textAlign: 'right', padding: '6px 4px', color: '#555' }}>₹{(item.rate * (item.multiplier || 1)).toFixed(2)}</td>}
                         <td style={{ textAlign: 'right', padding: '6px 4px', fontWeight: 'bold', color: '#0d6efd' }}>₹{item.total.toFixed(2)}</td>
                       </tr>
@@ -2772,12 +3171,12 @@ export default function App() {
                   {/* Summary row */}
                   {(() => {
                     const from = receiptFromDate ? new Date(receiptFromDate + 'T00:00:00') : null;
-                    const to   = receiptToDate   ? new Date(receiptToDate   + 'T23:59:59') : null;
-                    const q    = receiptSearch.trim().toLowerCase();
+                    const to = receiptToDate ? new Date(receiptToDate + 'T23:59:59') : null;
+                    const q = receiptSearch.trim().toLowerCase();
                     const filtered = [...allSales].reverse().filter(r => {
                       const d = new Date(r.date);
                       if (from && d < from) return false;
-                      if (to   && d > to)   return false;
+                      if (to && d > to) return false;
                       if (q && !r.receipt_no.toLowerCase().includes(q) && !(r.customerName || '').toLowerCase().includes(q) && !(r.customerPhone || '').toLowerCase().includes(q)) return false;
                       return true;
                     });
@@ -2796,12 +3195,12 @@ export default function App() {
                   <div style={{ textAlign: 'center', marginTop: '3rem', color: '#6c757d' }}>No receipts yet. Complete a checkout to see bills here.</div>
                 ) : (() => {
                   const from = receiptFromDate ? new Date(receiptFromDate + 'T00:00:00') : null;
-                  const to   = receiptToDate   ? new Date(receiptToDate   + 'T23:59:59') : null;
-                  const q    = receiptSearch.trim().toLowerCase();
+                  const to = receiptToDate ? new Date(receiptToDate + 'T23:59:59') : null;
+                  const q = receiptSearch.trim().toLowerCase();
                   const filtered = [...allSales].reverse().filter(r => {
                     const d = new Date(r.date);
                     if (from && d < from) return false;
-                    if (to   && d > to)   return false;
+                    if (to && d > to) return false;
                     if (q && !r.receipt_no.toLowerCase().includes(q) && !(r.customerName || '').toLowerCase().includes(q) && !(r.customerPhone || '').toLowerCase().includes(q)) return false;
                     return true;
                   });
@@ -2833,42 +3232,260 @@ export default function App() {
           </div>
         )}
 
-        {activeTab === 'reports' && (
-          <div style={{ textAlign: 'center' }}>
-            <h2 style={{ fontWeight: 'bold', marginBottom: '1rem' }}>Reports</h2>
-            <div className="card" style={{ padding: '3rem' }}>
-              <h6 style={{ color: '#6c757d', fontSize: '0.875rem', fontWeight: 'bold' }}>TOTAL NET PROFIT (OFFLINE SALES)</h6>
-              <h1 className="reports-profit" style={{ color: '#198754', fontWeight: 'bold', margin: '1rem 0' }}>₹{totalProfit.toFixed(2)}</h1>
-              <button
-                onClick={() => {
-                  getSalesHistory().then((sales: Receipt[]) => setTotalProfit(sales.reduce((a: number, b: Receipt) => a + b.total, 0)));
-                }}
-                style={{ background: 'transparent', border: '1px solid #0d6efd', color: '#0d6efd', padding: '5px 15px', borderRadius: '5px', cursor: 'pointer' }}
-              >
-                Refresh
-              </button>
-            </div>
+        {activeTab === 'reports' && (() => {
+          const now = new Date();
+          const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+          const startOfWeek = startOfToday - 6 * 86400000;
+          const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
 
-            <div className="card" style={{ marginTop: '20px', padding: '20px', background: '#f8f9fa', border: '1px dashed #6c757d' }}>
-              <h4 style={{ margin: 0, color: '#333', fontWeight: 'bold' }}>💾 SYSTEM BACKUP & RESTORE</h4>
-              <p style={{ fontSize: '0.85rem', color: '#6c757d', marginBottom: '15px' }}>Backup all inventory, sales, and customer data to a JSON file.</p>
-              
-              <div style={{ display: 'flex', gap: '10px', justifyContent: 'center', flexWrap: 'wrap' }}>
-                <button 
-                  onClick={handleBackup}
-                  style={{ background: '#0d6efd', color: 'white', border: 'none', padding: '10px 20px', borderRadius: '8px', fontWeight: 'bold', cursor: 'pointer' }}
+          const filteredSales = allSales.filter(sale => {
+            if (reportRange === 'all') return true;
+            const ts = Date.parse(sale.date);
+            if (isNaN(ts)) return false;
+            if (reportRange === 'today') return ts >= startOfToday;
+            if (reportRange === 'week') return ts >= startOfWeek;
+            return ts >= startOfMonth;
+          });
+
+          let totalRevenue = 0;
+          let netProfit = 0;
+          let totalCost = 0;
+          let totalItemsSold = 0;
+          let itemsMissingCost = 0;
+
+          const itemMap = new Map<string, { name: string; qty: number; revenue: number; profit: number }>();
+
+          filteredSales.forEach(sale => {
+            totalRevenue += sale.total || 0;
+            (sale.items || []).forEach(c => {
+              totalItemsSold += c.qty || 0;
+              const p = getCartItemProfit(c);
+              const itemProfit = p !== null ? p : 0;
+              if (p !== null) {
+                netProfit += p;
+                totalCost += (c.total - p);
+              } else {
+                itemsMissingCost += 1;
+              }
+              const key = c.id || c.name;
+              const cur = itemMap.get(key) || { name: c.name, qty: 0, revenue: 0, profit: 0 };
+              cur.qty += c.qty || 0;
+              cur.revenue += c.total || 0;
+              cur.profit += itemProfit;
+              itemMap.set(key, cur);
+            });
+          });
+
+          const billCount = filteredSales.length;
+          const avgBill = billCount > 0 ? totalRevenue / billCount : 0;
+          const marginPct = totalRevenue > 0 ? (netProfit / totalRevenue) * 100 : 0;
+          const topItems = Array.from(itemMap.values()).sort((a, b) => b.revenue - a.revenue).slice(0, 5);
+          const recentBills = [...filteredSales].reverse().slice(0, 15);
+          const lowStockCount = inventory.filter(i => (i.stock_quantity ?? i.stock_qty ?? 0) < 10).length;
+
+          const rangeOptions: Array<{ id: 'today' | 'week' | 'month' | 'all'; label: string }> = [
+            { id: 'today', label: 'Today' },
+            { id: 'week', label: '7 Days' },
+            { id: 'month', label: 'This Month' },
+            { id: 'all', label: 'All Time' },
+          ];
+
+          return (
+            <div style={{ textAlign: 'left' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: '1rem' }}>
+                <h2 style={{ fontWeight: 'bold', margin: 0 }}>Sales & Profit Reports</h2>
+                <button
+                  onClick={() => {
+                    getSalesHistory().then((sales: Receipt[]) => {
+                      setAllSales(sales);
+                    });
+                  }}
+                  style={{ background: 'white', border: '1.5px solid #0a3d62', color: '#0a3d62', padding: '7px 14px', borderRadius: '8px', cursor: 'pointer', fontWeight: 700, fontSize: '0.85rem' }}
                 >
-                  📥 DOWNLOAD BACKUP
+                  🔄 Refresh
                 </button>
-                
-                <label style={{ background: '#6c757d', color: 'white', padding: '10px 20px', borderRadius: '8px', fontWeight: 'bold', cursor: 'pointer' }}>
-                  📤 RESTORE DATA
-                  <input type="file" accept=".json" onChange={handleRestore} style={{ display: 'none' }} />
-                </label>
+              </div>
+
+              {/* Period filter pills */}
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: '1rem' }}>
+                {rangeOptions.map(opt => (
+                  <button
+                    key={opt.id}
+                    onClick={() => setReportRange(opt.id)}
+                    style={{
+                      padding: '7px 14px',
+                      borderRadius: '999px',
+                      border: reportRange === opt.id ? 'none' : '1px solid #cbd5e1',
+                      background: reportRange === opt.id ? '#0a3d62' : 'white',
+                      color: reportRange === opt.id ? 'white' : '#334155',
+                      fontWeight: 700,
+                      fontSize: '0.82rem',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Summary KPI cards */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10, marginBottom: '1rem' }}>
+                <div className="card" style={{ marginBottom: 0, padding: '14px', borderLeft: '4px solid #0d6efd' }}>
+                  <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Total Sales</div>
+                  <div style={{ fontSize: '1.45rem', fontWeight: 900, color: '#0a3d62', marginTop: 4 }}>₹{totalRevenue.toFixed(2)}</div>
+                  <div style={{ fontSize: '0.75rem', color: '#64748b', marginTop: 2 }}>{billCount} bill{billCount === 1 ? '' : 's'}</div>
+                </div>
+
+                <div className="card" style={{ marginBottom: 0, padding: '14px', borderLeft: '4px solid #16A34A' }}>
+                  <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Net Profit</div>
+                  <div style={{ fontSize: '1.45rem', fontWeight: 900, color: netProfit >= 0 ? '#16A34A' : '#DC2626', marginTop: 4 }}>₹{netProfit.toFixed(2)}</div>
+                  <div style={{ fontSize: '0.75rem', color: '#64748b', marginTop: 2 }}>Margin: {marginPct.toFixed(1)}%</div>
+                </div>
+
+                <div className="card" style={{ marginBottom: 0, padding: '14px', borderLeft: '4px solid #f59e0b' }}>
+                  <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Purchase Cost</div>
+                  <div style={{ fontSize: '1.45rem', fontWeight: 900, color: '#b45309', marginTop: 4 }}>₹{totalCost.toFixed(2)}</div>
+                  <div style={{ fontSize: '0.75rem', color: '#64748b', marginTop: 2 }}>{itemsMissingCost > 0 ? `${itemsMissingCost} items missing PR` : 'All items have PR'}</div>
+                </div>
+
+                <div className="card" style={{ marginBottom: 0, padding: '14px', borderLeft: '4px solid #6366f1' }}>
+                  <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Avg Bill Value</div>
+                  <div style={{ fontSize: '1.45rem', fontWeight: 900, color: '#4338ca', marginTop: 4 }}>₹{avgBill.toFixed(2)}</div>
+                  <div style={{ fontSize: '0.75rem', color: '#64748b', marginTop: 2 }}>{totalItemsSold.toFixed(1).replace(/\.0$/, '')} items sold</div>
+                </div>
+              </div>
+
+              {/* Low stock quick alert */}
+              {lowStockCount > 0 && (
+                <div
+                  onClick={() => setActiveTab('inventory')}
+                  style={{ background: '#FEF2F2', border: '1px solid #FCA5A5', color: '#B91C1C', borderRadius: 12, padding: '10px 14px', marginBottom: '1rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer', fontWeight: 700, fontSize: '0.86rem' }}
+                >
+                  <span>⚠️ {lowStockCount} item{lowStockCount === 1 ? '' : 's'} running low on stock (&lt; 10)</span>
+                  <span style={{ textDecoration: 'underline' }}>View Inventory →</span>
+                </div>
+              )}
+
+              {/* Top selling items */}
+              <div className="card" style={{ padding: '16px', marginBottom: '1rem' }}>
+                <h4 style={{ margin: '0 0 10px', color: '#0a3d62', fontWeight: 800, fontSize: '0.95rem' }}>🏆 TOP SELLING ITEMS</h4>
+                {topItems.length === 0 ? (
+                  <div style={{ color: '#9ca3af', fontSize: '0.85rem', padding: '10px 0' }}>No sales in this period yet.</div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {topItems.map((it, idx) => (
+                      <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: idx < topItems.length - 1 ? '1px solid #f1f5f9' : 'none', paddingBottom: idx < topItems.length - 1 ? 8 : 0, gap: 10 }}>
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ fontWeight: 700, fontSize: '0.88rem', color: '#1e293b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {idx + 1}. {it.name}
+                          </div>
+                          <div style={{ fontSize: '0.74rem', color: '#64748b' }}>Qty sold: {it.qty.toFixed(2).replace(/\.00$/, '')}</div>
+                        </div>
+                        <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                          <div style={{ fontWeight: 800, color: '#0a3d62', fontSize: '0.9rem' }}>₹{it.revenue.toFixed(2)}</div>
+                          <div style={{ fontSize: '0.72rem', color: '#16A34A', fontWeight: 700 }}>Profit: ₹{it.profit.toFixed(2)}</div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Recent bills */}
+              <div className="card" style={{ padding: '16px', marginBottom: '1rem' }}>
+                <h4 style={{ margin: '0 0 10px', color: '#0a3d62', fontWeight: 800, fontSize: '0.95rem' }}>🧾 RECENT BILLS ({billCount})</h4>
+                {recentBills.length === 0 ? (
+                  <div style={{ color: '#9ca3af', fontSize: '0.85rem', padding: '10px 0' }}>No bills recorded in this period.</div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {recentBills.map((r, idx) => {
+                      const billProfit = (r.items || []).reduce((s, c) => {
+                        const p = getCartItemProfit(c);
+                        return p !== null ? s + p : s;
+                      }, 0);
+                      return (
+                        <div key={`${r.receipt_no}-${idx}`} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: idx < recentBills.length - 1 ? '1px solid #f1f5f9' : 'none', paddingBottom: idx < recentBills.length - 1 ? 8 : 0, gap: 10 }}>
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div style={{ fontWeight: 700, fontSize: '0.88rem', color: '#0a3d62' }}>
+                              {r.receipt_no} {r.isShortBill ? '· Short Bill' : ''} {r.customerName ? `· ${r.customerName}` : ''}
+                            </div>
+                            <div style={{ fontSize: '0.73rem', color: '#64748b' }}>
+                              {r.date} · {(r.items || []).length} item{(r.items || []).length === 1 ? '' : 's'}
+                            </div>
+                          </div>
+                          <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                            <div style={{ fontWeight: 800, color: '#0d6efd', fontSize: '0.92rem' }}>₹{(r.total || 0).toFixed(2)}</div>
+                            <div style={{ fontSize: '0.72rem', color: billProfit >= 0 ? '#16A34A' : '#DC2626', fontWeight: 700 }}>
+                              Profit: ₹{billProfit.toFixed(2)}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {isFirebaseReady && (
+                <div className="card" style={{ marginTop: '20px', padding: '20px', textAlign: 'left' }}>
+                  <h4 style={{ margin: 0, color: '#0a3d62', fontWeight: 'bold' }}>☁️ BILLS IN THE CLOUD</h4>
+                  <p style={{ fontSize: '0.85rem', color: '#6c757d', margin: '6px 0 12px' }}>
+                    Every bill is copied to the cloud automatically (later, if there is no internet). On a new or reset phone, restore them here.
+                  </p>
+                  {cloudBills && (
+                    <div style={{ fontWeight: 700, color: cloudBills.backedUp === cloudBills.total ? '#16A34A' : '#b45309', marginBottom: 12 }}>
+                      {cloudBills.backedUp === cloudBills.total
+                        ? `✅ All ${cloudBills.total} bills on this phone are in the cloud`
+                        : `⏳ ${cloudBills.backedUp} of ${cloudBills.total} bills in the cloud — the rest go when there is internet`}
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                    <button disabled={cloudBusy}
+                      onClick={async () => { setCloudBusy(true); setCloudMsg(''); await backupSalesToCloud(); await refreshCloudBills(); setCloudBusy(false); }}
+                      style={{ flex: 1, minWidth: 150, minHeight: 46, background: '#0a3d62', color: 'white', border: 'none', borderRadius: '8px', fontWeight: 'bold', cursor: 'pointer' }}>
+                      ⬆️ Back up now
+                    </button>
+                    <button disabled={cloudBusy}
+                      onClick={async () => {
+                        setCloudBusy(true); setCloudMsg('⏳ Getting bills from the cloud…');
+                        try {
+                          const added = await restoreSalesFromCloud();
+                          setCloudMsg(added ? `✅ ${added} bills restored to this phone.` : '✅ This phone already has every bill.');
+                          getSalesHistory().then((sales: Receipt[]) => setAllSales(sales));
+                        } catch (err) {
+                          console.error(err); setCloudMsg('⚠️ Could not reach the cloud. Check the internet and try again.');
+                        }
+                        await refreshCloudBills(); setCloudBusy(false);
+                      }}
+                      style={{ flex: 1, minWidth: 150, minHeight: 46, background: 'white', color: '#0a3d62', border: '1.5px solid #0a3d62', borderRadius: '8px', fontWeight: 'bold', cursor: 'pointer' }}>
+                      ⬇️ Restore bills from cloud
+                    </button>
+                  </div>
+                  {cloudMsg && <div style={{ marginTop: 10, fontSize: '0.9rem', fontWeight: 600, color: '#0a3d62' }}>{cloudMsg}</div>}
+                </div>
+              )}
+
+              <div className="card" style={{ marginTop: '20px', padding: '20px', background: '#f8f9fa', border: '1px dashed #6c757d' }}>
+                <h4 style={{ margin: 0, color: '#333', fontWeight: 'bold' }}>💾 SYSTEM BACKUP & RESTORE</h4>
+                <p style={{ fontSize: '0.85rem', color: '#6c757d', marginBottom: '15px' }}>Save a restorable JSON copy of your inventory, product photos, sales, and bill counter. Restore also syncs inventory to your shop when online.</p>
+
+                <div style={{ display: 'flex', gap: '10px', justifyContent: 'center', flexWrap: 'wrap' }}>
+                  <button
+                    onClick={handleBackup}
+                    style={{ background: '#0d6efd', color: 'white', border: 'none', padding: '10px 20px', borderRadius: '8px', fontWeight: 'bold', cursor: 'pointer' }}
+                  >
+                    📥 DOWNLOAD BACKUP
+                  </button>
+
+                  <label style={{ background: '#6c757d', color: 'white', padding: '10px 20px', borderRadius: '8px', fontWeight: 'bold', cursor: 'pointer' }}>
+                    📤 RESTORE DATA
+                    <input type="file" accept=".json" onChange={handleRestore} style={{ display: 'none' }} />
+                  </label>
+                </div>
               </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {activeTab === 'printer' && (
           <div>
@@ -2887,7 +3504,7 @@ export default function App() {
                   }} />
                   <div>
                     <div style={{ fontWeight: 700, fontSize: '1rem', color: '#1c1917' }}>
-                      {btStatus === 'connected'  ? btDeviceName : btStatus === 'connecting' ? 'Connecting…' : btStatus === 'error' ? 'Connection Failed' : 'No Printer Connected'}
+                      {btStatus === 'connected' ? btDeviceName : btStatus === 'connecting' ? 'Connecting…' : btStatus === 'error' ? 'Connection Failed' : 'No Printer Connected'}
                     </div>
                     <div style={{ fontSize: '0.75rem', color: '#6b7280', marginTop: 1 }}>
                       {btStatus === 'connected' ? 'Ready to print' : btStatus === 'connecting' ? 'Please wait…' : 'Tap Connect to pair your printer'}
@@ -2907,7 +3524,7 @@ export default function App() {
                   ) : (
                     <>
                       <button
-                        onClick={() => printReceiptBt({ receipt_no: 'TEST-001', date: new Date().toLocaleString(), customerName: 'Test Print', customerPhone: '', items: [{ id:'t1', name:'Sample Item', unit:'pcs', qty:1, rate:50, total:50, cartUnit:'pcs', multiplier:1 }], total: 50 } as Receipt)}
+                        onClick={() => printReceiptBt({ receipt_no: 'TEST-001', date: new Date().toLocaleString(), customerName: 'Test Print', customerPhone: '', items: [{ id: 't1', name: 'Sample Item', unit: 'pcs', qty: 1, rate: 50, total: 50, cartUnit: 'pcs', multiplier: 1 }], total: 50 } as Receipt)}
                         style={{ background: '#16a34a', color: 'white', border: 'none', borderRadius: 9, padding: '11px 18px', fontWeight: 700, fontSize: '0.9rem', cursor: 'pointer' }}
                       >
                         🧾 Test Print
@@ -2937,6 +3554,34 @@ export default function App() {
               <span>{modalItem.isEdit ? "EDIT ITEM" : "CONFIRM ITEM"}</span>
               <button style={{ border: 'none', background: 'transparent', cursor: 'pointer', fontSize: '1.2rem' }} onClick={() => setModalItem(null)}>✕</button>
             </div>
+            {(() => {
+              // Marathi name as saved in the inventory; a change is saved to the inventory when the item is added
+              const saved = inventory.find(i => i.id === modalItem.item.id);
+              const savedMr = saved ? itemNameFields(saved).marathi : '';
+              const eng = saved ? itemNameFields(saved).eng : '';
+              const changed = !!saved && !!modalItem.nameMr.trim() && modalItem.nameMr.trim() !== savedMr;
+              return (
+                <div style={{ marginBottom: '14px' }}>
+                  <label style={{ fontSize: '0.75rem', fontWeight: 'bold', color: '#6c757d', marginBottom: '4px', display: 'block' }}>ITEM NAME (MARATHI)</label>
+                  <input
+                    type="text"
+                    className="edit-input"
+                    style={{ fontFamily: '"Noto Sans Devanagari", sans-serif', textAlign: 'left', padding: '8px 10px', ...(changed ? { borderColor: '#0d6efd', background: '#F0F7FF' } : {}) }}
+                    placeholder={saved ? "Type the Marathi name" : "Not in inventory"}
+                    disabled={!saved}
+                    value={modalItem.nameMr}
+                    onChange={(e) => setModalItem({ ...modalItem, nameMr: e.target.value })}
+                    onKeyDown={(e) => { if (e.key === 'Enter') handleModalSubmit(); }}
+                  />
+                  {eng && <div style={{ fontSize: '0.78rem', color: '#6B7280', marginTop: 3 }}>{eng}</div>}
+                  {changed && (
+                    <div style={{ fontSize: '0.75rem', color: '#0d6efd', marginTop: 3 }}>
+                      New name will be saved to the inventory{savedMr ? ` (was: ${savedMr})` : ''}.
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
             <div style={{ textAlign: 'center', marginBottom: '10px', fontSize: '0.875rem', color: '#6c757d', fontWeight: 'bold' }}>
               QUANTITY
             </div>
@@ -2962,13 +3607,15 @@ export default function App() {
                 value={modalItem.cartUnit}
                 onChange={(e) => {
                   const u = e.target.value;
-                  const customRate = (modalItem.item as InventoryItem).unit_rates?.[u];
-                  if (customRate !== undefined) {
+                  const inventoryItem = modalItem.item as InventoryItem;
+                  const baseUnit = (inventoryItem.unit || 'unit').trim();
+                  const customRate = Object.entries(inventoryItem.unit_rates || {}).find(([unit]) => sameUnit(unit, u))?.[1];
+                  const dozenOfPieces = isDozenUnit(u) && isPieceUnit(baseUnit);
+                  if (customRate !== undefined && !dozenOfPieces) {
                     setModalItem({ ...modalItem, cartUnit: u, rate: customRate, multiplier: 1 });
                   } else {
-                    const bu = (modalItem.item.unit || "unit").toLowerCase();
-                    const m = getUnitMultiplier(u, bu);
-                    setModalItem({ ...modalItem, cartUnit: u, rate: (modalItem.item as InventoryItem).price || 0, multiplier: m });
+                    const m = getUnitMultiplier(u, baseUnit);
+                    setModalItem({ ...modalItem, cartUnit: u, rate: inventoryItem.price || 0, multiplier: m });
                   }
                 }}
                 style={{ padding: '10px', borderRadius: '8px', border: '1px solid #ccc', fontWeight: 'bold' }}
@@ -2976,25 +3623,29 @@ export default function App() {
                 {(() => {
                   const baseUnit = modalItem.item.unit || "unit";
                   const customUnits = Object.keys((modalItem.item as InventoryItem).unit_rates || {});
-                  const standardUnits = ['g', 'kg', 'l', 'box', 'mal', 'ml', 'dozen', 'pcs', 'bag', 'packet'];
-                  const allUnits = [baseUnit, ...new Set([...customUnits, ...standardUnits].filter(u => u !== baseUnit))];
-                  return allUnits.map(opt => (
-                    <option key={opt} value={opt}>
-                      {opt}{(modalItem.item as InventoryItem).unit_rates?.[opt] !== undefined ? ` ₹${(modalItem.item as InventoryItem).unit_rates![opt]}` : ''}
-                    </option>
-                  ));
+                  const standardUnits = STANDARD_UNITS;
+                  const allUnits = [baseUnit, ...new Set([...customUnits, ...standardUnits].filter(u => !sameUnit(u, baseUnit)))];
+                  return allUnits.map(opt => {
+                    const customRate = Object.entries((modalItem.item as InventoryItem).unit_rates || {}).find(([unit]) => sameUnit(unit, opt))?.[1];
+                    const dozenOfPieces = isDozenUnit(opt) && isPieceUnit(baseUnit);
+                    return (
+                      <option key={opt.toLowerCase()} value={opt}>
+                        {opt}{customRate !== undefined && !dozenOfPieces ? ` ₹${customRate}` : ''}
+                      </option>
+                    );
+                  });
                 })()}
               </select>
             </div>
             <div style={{ textAlign: 'center', marginBottom: '10px', fontSize: '0.875rem', color: '#6c757d', fontWeight: 'bold', marginTop: '15px' }}>
-              RATE (per {modalItem.cartUnit})
+              RATE (per {isDozenUnit(modalItem.cartUnit) && isPieceUnit(modalItem.item.unit || '') ? modalItem.item.unit : modalItem.cartUnit})
             </div>
             <input
               type="number"
               inputMode="decimal"
               className="modal-input"
               ref={rateInputRef}
-              value={isNaN(modalItem.rate * modalItem.multiplier) ? "" : Number((modalItem.rate * modalItem.multiplier).toFixed(3))}
+              value={isNaN(modalItem.rate * (isDozenUnit(modalItem.cartUnit) && isPieceUnit(modalItem.item.unit || '') ? 1 : modalItem.multiplier)) ? "" : Number((modalItem.rate * (isDozenUnit(modalItem.cartUnit) && isPieceUnit(modalItem.item.unit || '') ? 1 : modalItem.multiplier)).toFixed(3))}
               step="0.01"
               onFocus={(e) => e.target.select()}
               onKeyDown={(e) => {
@@ -3005,9 +3656,8 @@ export default function App() {
                 }
               }}
               onChange={(e) => {
-                const newScaledRate = Number(e.target.value);
-                const baseRate = newScaledRate / modalItem.multiplier;
-                setModalItem({ ...modalItem, rate: baseRate });
+                const rateMultiplier = isDozenUnit(modalItem.cartUnit) && isPieceUnit(modalItem.item.unit || '') ? 1 : modalItem.multiplier;
+                setModalItem({ ...modalItem, rate: Number(e.target.value) / rateMultiplier });
               }}
             />
             <div style={{ textAlign: 'center', marginBottom: '10px', fontSize: '0.875rem', color: '#6c757d', fontWeight: 'bold', marginTop: '15px' }}>
@@ -3031,7 +3681,7 @@ export default function App() {
               }}
             />
             <div style={{ textAlign: 'center', fontSize: '0.78rem', color: '#16A34A', fontWeight: 'bold', marginBottom: '15px', marginTop: '-8px' }}>
-              Rate per {modalItem.cartUnit}: ₹{(modalItem.rate * modalItem.multiplier).toFixed(2)}
+              Rate per {isDozenUnit(modalItem.cartUnit) && isPieceUnit(modalItem.item.unit || '') ? modalItem.item.unit : modalItem.cartUnit}: ₹{(modalItem.rate * (isDozenUnit(modalItem.cartUnit) && isPieceUnit(modalItem.item.unit || '') ? 1 : modalItem.multiplier)).toFixed(2)}
             </div>
             <button className="modal-btn" onClick={handleModalSubmit}>
               {modalItem.isEdit ? "UPDATE ITEM" : "ADD TO BILL"}
@@ -3041,15 +3691,23 @@ export default function App() {
       )}
 
       {inventoryEditItem && (
-        <div className="modal-overlay">
-          <div className="modal-content" style={{ padding: '15px' }}>
+        <div className={activeTab === 'pos' ? 'modal-overlay pos-ai-modal-overlay' : 'modal-overlay'}>
+          <div className={activeTab === 'pos' ? 'modal-content pos-ai-modal-card' : 'modal-content'} style={{ padding: '15px' }}>
             <div className="modal-header" style={{ marginBottom: '10px', fontSize: '1.1rem' }}>
-              <span>EDIT INVENTORY ITEM</span>
+              <span>{inventory.some(i => i.id === inventoryEditItem.id) ? 'EDIT INVENTORY ITEM' : 'ADD NEW ITEM'}</span>
               <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '6px' }}>
-                <button style={{ border: 'none', background: 'transparent', cursor: 'pointer', fontSize: '1.2rem', lineHeight: 1 }} onClick={() => setInventoryEditItem(null)}>✕</button>
-                {inventory.find(i => i.id === inventoryEditItem.id) && (
+                <button
+                  style={{ border: 'none', background: 'transparent', cursor: 'pointer', fontSize: '1.2rem', lineHeight: 1 }}
+                  onClick={() => {
+                    setInventoryEditItem(null);
+                    setBillAfterInventorySave(false);
+                    setInventoryEditError('');
+                    setPendingBillItem(null);
+                  }}
+                >✕</button>
+                {inventory.find(i => i.id === inventoryEditItem.id) && !billAfterInventorySave && (
                   <button
-                    onClick={deleteInventoryItem}
+                    onClick={() => deleteInventoryItem()}
                     style={{ border: 'none', background: '#dc3545', color: 'white', cursor: 'pointer', fontSize: '0.7rem', fontWeight: 'bold', borderRadius: '4px', padding: '3px 8px', lineHeight: 1.4 }}
                   >
                     DELETE
@@ -3057,15 +3715,69 @@ export default function App() {
                 )}
               </div>
             </div>
-            
-            <label style={{ fontSize: '0.75rem', fontWeight: 'bold', color: '#6c757d', marginBottom: '4px', display: 'block' }}>NAME (MARATHI / ENG)</label>
+
+            {billAfterInventorySave && (inventoryEditItem.barcode || '').trim() && (
+              <div style={{ background: '#F0FDF4', border: '1px solid #BBF7D0', borderRadius: 10, padding: '8px 12px', marginBottom: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <span style={{ fontSize: '0.85rem', fontWeight: 700, color: '#166534' }}>Scanned Barcode</span>
+                <span style={{ fontFamily: 'monospace', fontSize: '0.95rem', fontWeight: 700, color: '#15803D', wordBreak: 'break-all' }}>{inventoryEditItem.barcode}</span>
+              </div>
+            )}
+
+            {inventoryEditError && (
+              <div style={{ background: '#FEE2E2', border: '1px solid #FECACA', color: '#991B1B', padding: '8px 12px', borderRadius: 10, fontSize: '0.85rem', fontWeight: 600, marginBottom: 10 }}>
+                {inventoryEditError}
+              </div>
+            )}
+
+            <PhotoScanButton scan={photoScan} />
+            <PhotoScanNotices scan={photoScan} onOpenExisting={setInventoryEditItem} />
+            <ItemImageField
+              minimal
+              image={inventoryEditItem.image}
+              highlight={photoScan.hl('image')}
+              onChange={(img) => { photoScan.edited('image'); setInventoryEditItem(prev => prev && withImage(prev, img)); }}
+            />
+            {/* Two separate names: editing one never changes the other. name = Marathi if present, otherwise English. */}
+            {(() => {
+              const names = itemNameFields(inventoryEditItem);
+              const noEng = !names.eng.trim();
+              const noMr = !names.marathi.trim();
+              return (
+                <div style={{ marginBottom: '4px' }}>
+                  {editNameErrorFor === inventoryEditItem.id && noEng && noMr && (
+                    <div style={{ background: '#FEE2E2', color: '#991B1B', padding: '6px 10px', borderRadius: 6, fontSize: '0.8rem', marginBottom: 8 }}>
+                      Enter an item name (English or Marathi) before saving.
+                    </div>
+                  )}
+                  {noEng !== noMr && (
+                    <div style={{ background: '#FFF9DB', color: '#7A5D00', border: '1px solid #EBD98A', padding: '6px 10px', borderRadius: 6, fontSize: '0.78rem', marginBottom: 8 }}>
+                      {noEng ? 'English name is empty.' : 'Marathi name is empty.'} You can still save.
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+            <label style={{ fontSize: '0.75rem', fontWeight: 'bold', color: '#6c757d', marginBottom: '4px', display: 'block' }}>ITEM NAME (ENGLISH)</label>
+            <input
+              type="text"
+              className="edit-input"
+              style={photoScan.hl('name_eng')}
+              placeholder="e.g. parle-g biscuit 250g"
+              value={itemNameFields(inventoryEditItem).eng}
+              onChange={(e) => { photoScan.edited('name_eng'); setInventoryEditItem(withItemNames(inventoryEditItem, { eng: e.target.value })); }}
+              onKeyDown={editModalKeyDown}
+            />
+            <NameChoices scan={photoScan} current={itemNameFields(inventoryEditItem).eng} />
+            <ScanSuggestion scan={photoScan} field="name_eng" label="Suggested name" />
+            <label style={{ fontSize: '0.75rem', fontWeight: 'bold', color: '#6c757d', marginBottom: '4px', marginTop: '10px', display: 'block' }}>ITEM NAME (MARATHI)</label>
             <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
               <input
                 type="text"
                 className="edit-input"
-                style={{ flex: 1 }}
-                value={inventoryEditItem.name_marathi || inventoryEditItem.name}
-                onChange={(e) => setInventoryEditItem({ ...inventoryEditItem, name_marathi: e.target.value, name: e.target.value })}
+                style={{ flex: 1, fontFamily: '"Noto Sans Devanagari", sans-serif', ...photoScan.hl('name_marathi') }}
+                placeholder="Marathi name (Devanagari)"
+                value={itemNameFields(inventoryEditItem).marathi}
+                onChange={(e) => { photoScan.edited('name_marathi'); setInventoryEditItem(withItemNames(inventoryEditItem, { marathi: e.target.value })); }}
                 onKeyDown={editModalKeyDown}
               />
               <button
@@ -3079,18 +3791,6 @@ export default function App() {
                   animation: isEditVoiceActive ? 'pulse 1.5s infinite' : 'none',
                 }}
               >🎙</button>
-              <button
-                type="button"
-                onClick={toggleEditNameLanguage}
-                title={/[ऀ-ॿ]/.test(inventoryEditItem.name_marathi || inventoryEditItem.name || '') ? 'Convert to English' : 'Convert to Marathi'}
-                style={{
-                  flexShrink: 0, width: 40, height: 40, borderRadius: 8, border: '1px solid #ccc',
-                  background: '#f8f9fa', color: '#0a3d62', fontSize: '1rem',
-                  fontWeight: 'bold', cursor: 'pointer', fontFamily: '"Noto Sans Devanagari", sans-serif',
-                }}
-              >
-                {/[ऀ-ॿ]/.test(inventoryEditItem.name_marathi || inventoryEditItem.name || '') ? 'A' : 'अ'}
-              </button>
             </div>
 
             <label style={{ fontSize: '0.75rem', fontWeight: 'bold', color: '#6c757d', marginBottom: '2px', marginTop: '10px', display: 'block' }}>BARCODE (Optional)</label>
@@ -3098,10 +3798,10 @@ export default function App() {
               <input
                 type="text"
                 className="edit-input"
-                style={{ flex: 1 }}
+                style={{ flex: 1, ...photoScan.hl('barcode') }}
                 placeholder="Scan or type barcode"
                 value={inventoryEditItem.barcode || ''}
-                onChange={(e) => setInventoryEditItem({ ...inventoryEditItem, barcode: e.target.value })}
+                onChange={(e) => { photoScan.edited('barcode'); setInventoryEditItem({ ...inventoryEditItem, barcode: e.target.value }); }}
                 onKeyDown={editModalKeyDown}
               />
               <button
@@ -3126,10 +3826,10 @@ export default function App() {
                     { fps: 10, qrbox: { width: 250, height: 100 }, aspectRatio: 1.7778 },
                     (text: string) => {
                       setInventoryEditItem({ ...inventoryEditItem, barcode: text.trim() });
-                      html5Qrcode.stop().catch(() => {});
+                      html5Qrcode.stop().catch(() => { });
                       if (modal) modal.style.display = "none";
                     },
-                    () => {}
+                    () => { }
                   ).catch((err: any) => {
                     console.error(err);
                     if (modal) modal.style.display = "none";
@@ -3141,26 +3841,29 @@ export default function App() {
                 📷 Scan
               </button>
             </div>
+            <ScanSuggestion scan={photoScan} field="barcode" label="Barcode read by Gemini (not verified, check it)" />
 
             <div id="edit-barcode-scanner" style={{ display: 'none', position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.8)', zIndex: 5000, justifyContent: 'center', alignItems: 'center', flexDirection: 'column' }}>
-               <div style={{ background: 'white', padding: '16px', borderRadius: '10px', width: '90%', maxWidth: '400px' }}>
-                 <p style={{ textAlign: 'center', fontSize: '0.8rem', color: '#555', margin: '0 0 8px' }}>Align barcode with the scan area</p>
-                 <div id="reader-edit" style={{ width: '100%' }} />
-                 <button onClick={() => { document.getElementById("edit-barcode-scanner")!.style.display = "none"; }} style={{ width: '100%', marginTop: '10px', padding: '10px', background: '#dc3545', color: 'white', border: 'none', borderRadius: '5px', fontWeight: 'bold', cursor: 'pointer' }}>Cancel</button>
-               </div>
+              <div style={{ background: 'white', padding: '16px', borderRadius: '10px', width: '90%', maxWidth: '400px' }}>
+                <p style={{ textAlign: 'center', fontSize: '0.8rem', color: '#555', margin: '0 0 8px' }}>Align barcode with the scan area</p>
+                <div id="reader-edit" style={{ width: '100%' }} />
+                <button onClick={() => { document.getElementById("edit-barcode-scanner")!.style.display = "none"; }} style={{ width: '100%', marginTop: '10px', padding: '10px', background: '#dc3545', color: 'white', border: 'none', borderRadius: '5px', fontWeight: 'bold', cursor: 'pointer' }}>Cancel</button>
+              </div>
             </div>
 
             <div style={{ display: 'flex', gap: '10px', marginTop: '10px' }}>
               <div style={{ flex: 1 }}>
-                <label style={{ fontSize: '0.75rem', fontWeight: 'bold', color: '#6c757d', marginBottom: '2px', display: 'block' }}>PURCHASE RATE</label>
+                <label style={{ fontSize: '0.75rem', fontWeight: 'bold', color: '#6c757d', marginBottom: '2px', display: 'block' }}>MRP</label>
                 <input
                   type="number"
                   inputMode="decimal"
                   className="edit-input"
+                  style={photoScan.hl('purchase_price')}
                   value={isNaN(inventoryEditItem.purchase_price as number) ? "" : inventoryEditItem.purchase_price}
-                  onChange={(e) => setInventoryEditItem({ ...inventoryEditItem, purchase_price: Number(e.target.value) })}
+                  onChange={(e) => { photoScan.edited('purchase_price'); setInventoryEditItem({ ...inventoryEditItem, purchase_price: Number(e.target.value) }); }}
                   onKeyDown={editModalKeyDown}
                 />
+                <MrpChoices scan={photoScan} current={inventoryEditItem.purchase_price} />
               </div>
               <div style={{ flex: 1 }}>
                 <label style={{ fontSize: '0.75rem', fontWeight: 'bold', color: '#6c757d', marginBottom: '2px', display: 'block' }}>SALE RATE</label>
@@ -3168,8 +3871,9 @@ export default function App() {
                   type="number"
                   inputMode="decimal"
                   className="edit-input"
+                  style={photoScan.hl('price')}
                   value={isNaN(inventoryEditItem.price as number) ? "" : inventoryEditItem.price}
-                  onChange={(e) => setInventoryEditItem({ ...inventoryEditItem, price: Number(e.target.value) })}
+                  onChange={(e) => { photoScan.edited('price'); setInventoryEditItem({ ...inventoryEditItem, price: Number(e.target.value) }); }}
                   onKeyDown={editModalKeyDown}
                 />
               </div>
@@ -3192,12 +3896,30 @@ export default function App() {
                 <input
                   type="text"
                   className="edit-input"
+                  style={photoScan.hl('unit')}
                   value={inventoryEditItem.unit || ''}
-                  onChange={(e) => setInventoryEditItem({ ...inventoryEditItem, unit: e.target.value })}
+                  onChange={(e) => { photoScan.edited('unit'); setInventoryEditItem({ ...inventoryEditItem, unit: e.target.value }); }}
                   onKeyDown={editModalKeyDown}
                 />
               </div>
             </div>
+
+            {/* Pack size from the photos (net_qty); only shown once it has a value or after a scan */}
+            {(inventoryEditItem.net_qty || photoScan.debugText) && (
+              <div style={{ marginTop: '10px' }}>
+                <label style={{ fontSize: '0.75rem', fontWeight: 'bold', color: '#6c757d', marginBottom: '2px', display: 'block' }}>PACK SIZE (e.g. 250 g, 1 L)</label>
+                <input
+                  type="text"
+                  className="edit-input"
+                  style={photoScan.hl('net_qty')}
+                  value={inventoryEditItem.net_qty || ''}
+                  onChange={(e) => { photoScan.edited('net_qty'); setInventoryEditItem({ ...inventoryEditItem, net_qty: e.target.value }); }}
+                  onKeyDown={editModalKeyDown}
+                />
+                <QtyChoices scan={photoScan} current={inventoryEditItem.net_qty} />
+                <ScanSuggestion scan={photoScan} field="net_qty" label="Suggested size" />
+              </div>
+            )}
 
             {/* Unit Rates */}
             <div style={{ marginTop: '14px' }}>
@@ -3277,17 +3999,60 @@ export default function App() {
               </div>
             </div>
 
-            <button className="modal-btn" onClick={saveInventoryEdit} style={{ marginTop: '20px' }}>
-              SAVE CHANGES
-            </button>
+            {billAfterInventorySave === 'pos' && !pendingBillItem ? (
+              <div className="pos-modal-actions-row">
+                <button
+                  type="button"
+                  className="modal-btn pos-modal-btn-secondary"
+                  onClick={() => void saveInventoryEdit(false)}
+                  disabled={photoScan.blockSave || isSavingInventoryEdit}
+                  style={(photoScan.blockSave || isSavingInventoryEdit) ? { opacity: 0.5, cursor: 'not-allowed' } : undefined}
+                >
+                  {isSavingInventoryEdit ? 'SAVING...' : 'SAVE ITEM'}
+                </button>
+                <button
+                  type="button"
+                  className="modal-btn"
+                  onClick={() => void saveInventoryEdit(true)}
+                  disabled={photoScan.blockSave || isSavingInventoryEdit}
+                  style={{
+                    background: '#059669',
+                    ...((photoScan.blockSave || isSavingInventoryEdit) ? { opacity: 0.5, cursor: 'not-allowed' } : {}),
+                  }}
+                >
+                  {isSavingInventoryEdit ? 'SAVING...' : 'SAVE & ADD TO BILL'}
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="modal-btn"
+                onClick={() => void saveInventoryEdit()}
+                disabled={photoScan.blockSave || isSavingInventoryEdit}
+                style={{
+                  marginTop: '20px',
+                  ...(billAfterInventorySave ? { background: '#059669' } : {}),
+                  ...((photoScan.blockSave || isSavingInventoryEdit) ? { opacity: 0.5, cursor: 'not-allowed' } : {}),
+                }}
+              >
+                {pendingBillItem
+                  ? 'RETRY ADD TO BILL'
+                  : isSavingInventoryEdit
+                    ? 'SAVING...'
+                    : billAfterInventorySave
+                      ? 'SAVE & ADD TO BILL'
+                      : 'SAVE CHANGES'}
+              </button>
+            )}
+            <PhotoScanDebug scan={photoScan} />
           </div>
         </div>
       )}
 
       {/* Quick-add new inventory item while billing */}
       {quickAddItem && (
-        <div className="modal-overlay" style={{ zIndex: 4000 }}>
-          <div className="modal-content" style={{ maxWidth: 380, width: '95%' }}>
+        <div className={activeTab === 'pos' ? 'modal-overlay pos-ai-modal-overlay' : 'modal-overlay'} style={{ zIndex: 4000 }}>
+          <div className={activeTab === 'pos' ? 'modal-content pos-ai-modal-card' : 'modal-content'} style={{ maxWidth: 380, width: '95%' }}>
             <div className="modal-header">
               <span>➕ ADD NEW ITEM</span>
               <button style={{ border: 'none', background: 'transparent', cursor: 'pointer', fontSize: '1.3rem' }} onClick={() => setQuickAddItem(null)}>✕</button>
@@ -3336,7 +4101,7 @@ export default function App() {
               value={quickAddItem.unit}
               onChange={(e) => setQuickAddItem({ ...quickAddItem, unit: e.target.value })}
             >
-              {['pcs','kg','g','L','ml','packet','box','bag','dozen','mal'].map(u => (
+              {['pcs', 'kg', 'g', 'L', 'ml', 'packet', 'box', 'bag', 'dozen', 'mal'].map(u => (
                 <option key={u} value={u}>{u}</option>
               ))}
             </select>
@@ -3423,8 +4188,8 @@ export default function App() {
       )}
 
       {isScanning && (
-        <div className="modal-overlay" style={{ zIndex: 4000 }}>
-          <div className="modal-content" style={{ maxWidth: '480px', width: '95%', padding: '14px' }}>
+        <div className={activeTab === 'pos' ? 'modal-overlay pos-ai-modal-overlay' : 'modal-overlay'} style={{ zIndex: 4000 }}>
+          <div className={activeTab === 'pos' ? 'modal-content pos-ai-modal-card pos-ai-scan-card' : 'modal-content'} style={{ maxWidth: '480px', width: '95%', padding: '14px' }}>
             <div className="modal-header" style={{ marginBottom: '8px' }}>
               <span>📷 BARCODE SCANNER</span>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -3458,7 +4223,7 @@ export default function App() {
               <span>CUSTOMER DETAILS</span>
               <button style={{ border: 'none', background: 'transparent', cursor: 'pointer', fontSize: '1.5rem' }} onClick={() => setIsCustomerModalOpen(false)}>✕</button>
             </div>
-            
+
             <div style={{ padding: '10px 0' }}>
               <label style={{ fontSize: '0.75rem', fontWeight: 'bold', color: '#6c757d', marginBottom: '5px', display: 'block' }}>CUSTOMER NAME</label>
               <input
@@ -3479,7 +4244,7 @@ export default function App() {
                 onChange={(e) => setCustomerPhone(e.target.value)}
               />
 
-              <button 
+              <button
                 onClick={() => setIsCustomerModalOpen(false)}
                 style={{ width: '100%', marginTop: '20px', padding: '12px', background: '#0d6efd', color: 'white', border: 'none', borderRadius: '8px', fontWeight: 'bold', cursor: 'pointer' }}
               >
@@ -3563,29 +4328,29 @@ export default function App() {
                       const isSelected = sbModal.unit === u;
                       const isHighlighted = sbUnitPickerIdx === idx;
                       return (
-                      <button
-                        key={u}
-                        onClick={() => {
-                          setSbModal({ ...sbModal, unit: u });
-                          setSbShowUnitPicker(false);
-                          setTimeout(() => sbFocusNext(sbRateInputRef), 100);
-                        }}
-                        style={{
-                          display: 'block',
-                          width: '100%',
-                          padding: '10px 16px',
-                          border: 'none',
-                          borderBottom: '1px solid #f0f0f0',
-                          background: isHighlighted ? '#0d6efd' : isSelected ? '#e7f1ff' : '#fff',
-                          color: isHighlighted ? '#fff' : isSelected ? '#0d6efd' : '#333',
-                          fontWeight: isSelected || isHighlighted ? 'bold' : 'normal',
-                          cursor: 'pointer',
-                          fontSize: '0.95rem',
-                          textAlign: 'left',
-                        }}
-                      >
-                        {isSelected && !isHighlighted ? '✓ ' : ''}{u}
-                      </button>
+                        <button
+                          key={u}
+                          onClick={() => {
+                            setSbModal({ ...sbModal, unit: u });
+                            setSbShowUnitPicker(false);
+                            setTimeout(() => sbFocusNext(sbRateInputRef), 100);
+                          }}
+                          style={{
+                            display: 'block',
+                            width: '100%',
+                            padding: '10px 16px',
+                            border: 'none',
+                            borderBottom: '1px solid #f0f0f0',
+                            background: isHighlighted ? '#0d6efd' : isSelected ? '#e7f1ff' : '#fff',
+                            color: isHighlighted ? '#fff' : isSelected ? '#0d6efd' : '#333',
+                            fontWeight: isSelected || isHighlighted ? 'bold' : 'normal',
+                            cursor: 'pointer',
+                            fontSize: '0.95rem',
+                            textAlign: 'left',
+                          }}
+                        >
+                          {isSelected && !isHighlighted ? '✓ ' : ''}{u}
+                        </button>
                       );
                     })}
                   </div>
@@ -3650,14 +4415,16 @@ export default function App() {
             {/* Visible receipt card — mimics 80mm thermal output */}
             <div ref={receiptCardRef} style={{ background: '#fff', padding: '12px 14px', borderRadius: '8px', border: '1px solid #ddd', marginBottom: '12px', fontFamily: "'Courier New', Courier, monospace", fontSize: '11px', lineHeight: 1.4 }}>
               <div style={{ fontWeight: 'bold', fontSize: '15px', textAlign: 'center', letterSpacing: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '5px' }}>
-                <img src="/shop-logo.jpeg" alt="" style={{ height: '22px', width: 'auto' }} />
-                RAJENDRA GVB
+                {brand.logo && <img src={brand.logo} alt="" style={{ height: '22px', width: 'auto' }} />}
+                {brand.name.toUpperCase()}
               </div>
-              <div style={{ fontSize: '9px', textAlign: 'center', color: '#555', marginBottom: '6px' }}>Fresh Groceries &amp; More</div>
+              <div style={{ fontSize: '9px', textAlign: 'center', color: '#555', marginBottom: '6px' }}>
+                {[brand.tagline, brand.address, brand.phone && `Ph: ${brand.phone}`].filter(Boolean).join(' · ')}
+              </div>
               <div style={{ borderTop: '2px solid #000', borderBottom: '1px dashed #aaa', padding: '5px 0', margin: '0 0 6px 0', fontSize: '10px' }}>
                 <div>Bill No : <b>{lastReceipt.receipt_no}</b></div>
                 <div>Date    : {lastReceipt.date}</div>
-                {lastReceipt.customerName  && <div>Customer: {lastReceipt.customerName}</div>}
+                {lastReceipt.customerName && <div>Customer: {lastReceipt.customerName}</div>}
                 {lastReceipt.customerPhone && <div>Mobile  : {lastReceipt.customerPhone}</div>}
               </div>
               <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}>
@@ -3673,7 +4440,7 @@ export default function App() {
                   {lastReceipt.items.map((item, idx) => (
                     <tr key={idx} style={{ borderBottom: '1px dashed #ccc', fontSize: '10px' }}>
                       <td style={{ padding: '3px 1px', wordBreak: 'break-word' }}>{item.name}</td>
-                      <td style={{ textAlign: 'center', padding: '3px 1px' }}>{item.qty}{item.cartUnit && item.cartUnit !== item.unit ? item.cartUnit : ''}</td>
+                      <td style={{ textAlign: 'center', padding: '3px 1px' }}>{item.qty}{item.cartUnit && !sameUnit(item.cartUnit, item.unit) ? item.cartUnit : ''}</td>
                       {!isShortBillMode && <td style={{ textAlign: 'right', padding: '3px 1px' }}>{(item.rate * (item.multiplier || 1)).toFixed(2)}</td>}
                       <td style={{ textAlign: 'right', padding: '3px 1px' }}>{item.total.toFixed(2)}</td>
                     </tr>
@@ -3685,7 +4452,15 @@ export default function App() {
                 <span>TOTAL</span>
                 <span>Rs.{lastReceipt.total.toFixed(2)}</span>
               </div>
-              <div style={{ textAlign: 'center', marginTop: '8px', fontSize: '8px', color: '#888' }}>*** Thank You — Visit Again! ***</div>
+              {lastReceipt.payment && <div>{paymentText(lastReceipt.payment)}</div>}
+              {lastReceiptQr && (
+                <div style={{ textAlign: 'center', marginTop: '8px' }}>
+                  <img src={lastReceiptQr} alt="UPI QR" style={{ width: 132, height: 132, imageRendering: 'pixelated' }} />
+                  <div style={{ fontSize: '10px', fontWeight: 'bold' }}>Scan to pay Rs.{lastReceipt.total.toFixed(2)}</div>
+                  <div style={{ fontSize: '9px', color: '#555' }}>UPI: {brand.upiId}</div>
+                </div>
+              )}
+              <div style={{ textAlign: 'center', marginTop: '8px', fontSize: '8px', color: '#888' }}>*** {brand.footer} ***</div>
             </div>
 
             {/* Share action buttons */}
@@ -3715,6 +4490,34 @@ export default function App() {
               >
                 📲 Share on WhatsApp
               </button>
+              {isFirebaseReady && !lastReceipt.payment && (udhaarDone?.bill === lastReceipt.receipt_no ? (
+                <div style={{ textAlign: 'center', fontWeight: 700, color: '#DC2626', padding: '6px 0' }}>
+                  📒 ₹{lastReceipt.total.toFixed(2)} added to {udhaarDone.who}'s udhaar
+                </div>
+              ) : udhaarForm ? (
+                <div style={{ border: '1.5px solid #DC2626', borderRadius: 10, padding: 10 }}>
+                  <div style={{ fontWeight: 700, fontSize: '0.85rem', marginBottom: 6 }}>Udhaar for which customer?</div>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <input placeholder="Name" value={udhaarForm.name} autoFocus
+                      onChange={e => setUdhaarForm({ ...udhaarForm, name: e.target.value })}
+                      style={{ flex: 1, minWidth: 0, height: 44, borderRadius: 8, border: '1.5px solid #cbd5e1', padding: '0 10px', fontSize: '0.95rem' }} />
+                    <input placeholder="Mobile" inputMode="tel" value={udhaarForm.phone}
+                      onChange={e => setUdhaarForm({ ...udhaarForm, phone: e.target.value })}
+                      style={{ flex: 1, minWidth: 0, height: 44, borderRadius: 8, border: '1.5px solid #cbd5e1', padding: '0 10px', fontSize: '0.95rem' }} />
+                  </div>
+                  <button disabled={udhaarBusy || (!udhaarForm.name.trim() && udhaarForm.phone.replace(/\D/g, '').length !== 10)}
+                    onClick={() => putOnUdhaar(lastReceipt, udhaarForm.name, udhaarForm.phone)}
+                    style={{ width: '100%', marginTop: 8, minHeight: 44, background: '#DC2626', color: 'white', border: 'none', borderRadius: 8, fontWeight: 'bold', cursor: 'pointer' }}>
+                    📒 Add ₹{lastReceipt.total.toFixed(2)} to udhaar
+                  </button>
+                </div>
+              ) : (
+                <button disabled={udhaarBusy}
+                  onClick={() => putOnUdhaar(lastReceipt, lastReceipt.customerName || '', lastReceipt.customerPhone || '')}
+                  style={{ width: '100%', padding: '12px', background: 'white', color: '#DC2626', border: '2px solid #DC2626', borderRadius: '10px', fontWeight: 'bold', fontSize: '0.95rem', cursor: 'pointer' }}>
+                  📒 Customer will pay later (udhaar)
+                </button>
+              ))}
               <div style={{ display: 'flex', gap: '8px' }}>
                 <button
                   onClick={downloadReceiptImage}
@@ -3753,14 +4556,15 @@ export default function App() {
         {lastReceipt && (
           <>
             {/* Store header */}
-            <div className="rp-store-name"><img src="/shop-logo.jpeg" className="rp-logo" alt="" />RAJENDRA GVB</div>
-            <div className="rp-sub">Fresh Groceries &amp; More</div>
+            <div className="rp-store-name">{brand.logo && <img src={brand.logo} className="rp-logo" alt="" />}{brand.name.toUpperCase()}</div>
+            {brand.tagline && <div className="rp-sub">{brand.tagline}</div>}
+            {(brand.address || brand.phone) && <div className="rp-sub">{[brand.address, brand.phone && `Ph: ${brand.phone}`].filter(Boolean).join(' · ')}</div>}
             <hr className="rp-divider-solid" />
 
             {/* Bill meta */}
             <div className="rp-meta">Bill No : <b>{lastReceipt.receipt_no}</b></div>
             <div className="rp-meta">Date    : {lastReceipt.date}</div>
-            {lastReceipt.customerName  && <div className="rp-meta">Customer: {lastReceipt.customerName}</div>}
+            {lastReceipt.customerName && <div className="rp-meta">Customer: {lastReceipt.customerName}</div>}
             {lastReceipt.customerPhone && <div className="rp-meta">Mobile  : {lastReceipt.customerPhone}</div>}
             <hr className="rp-divider" />
 
@@ -3776,12 +4580,17 @@ export default function App() {
               </thead>
               <tbody>
                 {lastReceipt.items.map((item, idx) => (
-                  <tr key={idx}>
-                    <td className="col-item">{item.name}</td>
-                    <td className="col-qty">{item.qty}{item.cartUnit && item.cartUnit !== item.unit ? item.cartUnit : ''}</td>
-                    {!isShortBillMode && <td className="col-rate">{(item.rate * (item.multiplier || 1)).toFixed(2)}</td>}
-                    <td className="col-amt">{item.total.toFixed(2)}</td>
-                  </tr>
+                  <React.Fragment key={idx}>
+                    <tr>
+                      <td className="col-item receipt-item-name">{item.name_marathi || item.name}</td>
+                      <td className="col-qty">{item.qty}{item.cartUnit && !sameUnit(item.cartUnit, item.unit) ? item.cartUnit : ''}</td>
+                      {!isShortBillMode && <td className="col-rate">{(item.rate * (item.multiplier || 1)).toFixed(2)}</td>}
+                      <td className="col-amt">{item.total.toFixed(2)}</td>
+                    </tr>
+                    <tr className="receipt-item-divider">
+                      <td colSpan={isShortBillMode ? 3 : 4}><hr /></td>
+                    </tr>
+                  </React.Fragment>
                 ))}
               </tbody>
             </table>
@@ -3794,8 +4603,16 @@ export default function App() {
             </div>
             <hr className="rp-divider" />
 
+            {lastReceipt.payment && <div>{paymentText(lastReceipt.payment)}</div>}
+            {lastReceiptQr && (
+              <div className="rp-qr">
+                <img src={lastReceiptQr} alt="" />
+                <div>Scan to pay Rs.{lastReceipt.total.toFixed(2)} · UPI: {brand.upiId}</div>
+              </div>
+            )}
+
             <div className="rp-footer">
-              *** Thank You — Visit Again! ***
+              *** {brand.footer} ***
             </div>
           </>
         )}
